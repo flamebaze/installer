@@ -1,6 +1,6 @@
-# Flamebase Installer
+# Flamebaze Installer
 
-Fast, robust standalone installer for Flamebase Firebase-compatible services on Linux.
+Fast, robust standalone installer for Flamebaze Firebase-compatible services on Linux.
 
 ## Usage
 
@@ -13,7 +13,7 @@ curl -fsSL https://raw.githubusercontent.com/flamebaze/installer/main/install.sh
 ```bash
 curl -fsSL https://raw.githubusercontent.com/flamebaze/installer/main/install.sh | sh -s -- \
   --mode binary \
-  --services auth,firestore,storage \
+  --services auth,flamestore,storage \
   --yes
 ```
 
@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/flamebaze/installer/main/install.sh
 curl -fsSL https://raw.githubusercontent.com/flamebaze/installer/main/install.sh | sh -s -- \
   --version v0.1.0 \
   --mode docker \
-  --services auth,firestore,storage,functions \
+  --services auth,flamestore,storage,functions \
   --yes
 ```
 
@@ -60,7 +60,7 @@ Or via curl:
 curl -fsSL https://raw.githubusercontent.com/flamebaze/installer/main/install.sh | sh -s -- --uninstall
 ```
 
-To **completely remove** all config (`/etc/flamebase`), data (`/var/lib/flamebase` or Docker volumes), and the `flamebase` system user:
+To **completely remove** all config (`/etc/flamebaze`), data (`/var/lib/flamebaze` or Docker volumes), and the `flamebaze` system user:
 
 ```bash
 flamebaze uninstall --purge
