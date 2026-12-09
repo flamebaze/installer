@@ -13,6 +13,17 @@ port = 8080
 [storage]
 host = "0.0.0.0"
 port = 9199
+provider = "local"                 # Options: local, s3, r2
+max_storage_bytes = 10737418240    # 10 GiB cap for local storage (never 100% of disk)
+max_file_size_bytes = 104857600    # 100 MiB per-object limit
+min_free_disk_bytes = 1073741824   # Keep at least 1 GiB free on host disk
+
+# [storage.s3]
+# endpoint_url = "https://<account_id>.r2.cloudflarestorage.com" # Required for Cloudflare R2
+# region = "auto"                                                # Use "auto" for R2, or AWS region for S3
+# bucket = "flamebaze-storage"
+# access_key_id = ""
+# secret_access_key = ""
 
 [functions]
 host = "0.0.0.0"

@@ -13,6 +13,13 @@ PREFIX="$DEFAULT_PREFIX"
 ASSUME_YES=0
 UNINSTALL=0
 PURGE=0
+STORAGE_PROVIDER=""
+STORAGE_MAX_GB=""
+STORAGE_S3_ENDPOINT=""
+STORAGE_S3_REGION=""
+STORAGE_S3_BUCKET=""
+STORAGE_S3_ACCESS_KEY=""
+STORAGE_S3_SECRET_KEY=""
 
 log_info() {
     printf "\033[32m[INFO]\033[0m %s\n" "$*"
@@ -81,6 +88,14 @@ parse_flags() {
                 PREFIX="$2"
                 shift 2
                 ;;
+            --storage-provider)
+                STORAGE_PROVIDER="$2"
+                shift 2
+                ;;
+            --storage-max-gb)
+                STORAGE_MAX_GB="$2"
+                shift 2
+                ;;
             --yes|-y)
                 ASSUME_YES=1
                 shift 1
@@ -115,6 +130,8 @@ Options:
   --services <svc1,svc2>     Comma-separated list (auth, flamestore, storage, functions)
   --version <tag>            Release version to install (default: latest)
   --prefix <path>            Binary destination directory (default: /usr/local/bin)
+  --storage-provider <type>  Storage backend: local, s3, or r2 (default: local)
+  --storage-max-gb <gb>      Max local storage limit in GB (default: 10)
   --yes, -y                  Non-interactive mode accepting all defaults
   --uninstall                Stop services and remove Flamebase binaries (preserves config & data)
   --purge                    With --uninstall, also remove config, data, and system user
@@ -143,6 +160,65 @@ prompt_interactive() {
             SERVICES="$s_input"
         fi
     fi
+
+    case ",${SERVICES}," in
+        *,storage,*)
+            if [ -z "$STORAGE_PROVIDER" ]; then
+                if [ $ASSUME_YES -eq 1 ]; then
+                    STORAGE_PROVIDER="local"
+                else
+                    printf "Select storage provider [1=local, 2=s3, 3=r2] (default: 1): "
+                    read -r sp_choice </dev/tty || sp_choice="1"
+                    case "$sp_choice" in
+                        2|s3) STORAGE_PROVIDER="s3" ;;
+                        3|r2) STORAGE_PROVIDER="r2" ;;
+                        *) STORAGE_PROVIDER="local" ;;
+                    esac
+                fi
+            fi
+
+            if [ "$STORAGE_PROVIDER" = "local" ]; then
+                if [ -z "$STORAGE_MAX_GB" ]; then
+                    if [ $ASSUME_YES -eq 1 ]; then
+                        STORAGE_MAX_GB="10"
+                    else
+                        printf "Max local storage limit in GB (prevents filling 100%% of disk) [default: 10]: "
+                        read -r max_gb </dev/tty || max_gb=""
+                        STORAGE_MAX_GB="${max_gb:-10}"
+                    fi
+                fi
+            elif [ "$STORAGE_PROVIDER" = "s3" ] || [ "$STORAGE_PROVIDER" = "r2" ]; then
+                if [ $ASSUME_YES -eq 0 ]; then
+                    if [ "$STORAGE_PROVIDER" = "r2" ]; then
+                        printf "Cloudflare R2 Account ID or Endpoint URL: "
+                        read -r r2_input </dev/tty || r2_input=""
+                        case "$r2_input" in
+                            http://*|https://*) STORAGE_S3_ENDPOINT="$r2_input" ;;
+                            "") STORAGE_S3_ENDPOINT="" ;;
+                            *) STORAGE_S3_ENDPOINT="https://${r2_input}.r2.cloudflarestorage.com" ;;
+                        esac
+                        STORAGE_S3_REGION="auto"
+                    else
+                        printf "S3 Endpoint URL (leave blank for AWS default): "
+                        read -r STORAGE_S3_ENDPOINT </dev/tty || STORAGE_S3_ENDPOINT=""
+                        printf "AWS Region [default: us-east-1]: "
+                        read -r s3_reg </dev/tty || s3_reg=""
+                        STORAGE_S3_REGION="${s3_reg:-us-east-1}"
+                    fi
+                    printf "Backing bucket name: "
+                    read -r STORAGE_S3_BUCKET </dev/tty || STORAGE_S3_BUCKET=""
+                    printf "Access Key ID: "
+                    read -r STORAGE_S3_ACCESS_KEY </dev/tty || STORAGE_S3_ACCESS_KEY=""
+                    printf "Secret Access Key: "
+                    read -r STORAGE_S3_SECRET_KEY </dev/tty || STORAGE_S3_SECRET_KEY=""
+                fi
+            fi
+            ;;
+    esac
+
+    STORAGE_PROVIDER="${STORAGE_PROVIDER:-local}"
+    STORAGE_MAX_GB="${STORAGE_MAX_GB:-10}"
+    STORAGE_MAX_BYTES="$((STORAGE_MAX_GB * 1073741824))"
 }
 
 install_binary_mode() {
@@ -223,6 +299,10 @@ port = 8080
 [storage]
 host = "0.0.0.0"
 port = 9199
+provider = "${STORAGE_PROVIDER}"
+max_storage_bytes = ${STORAGE_MAX_BYTES}
+max_file_size_bytes = 104857600
+min_free_disk_bytes = 1073741824
 
 [functions]
 host = "0.0.0.0"
@@ -233,6 +313,17 @@ host = "0.0.0.0"
 port = 4000
 admin_mode = "password"
 EOF
+        if [ "$STORAGE_PROVIDER" = "s3" ] || [ "$STORAGE_PROVIDER" = "r2" ]; then
+            $SUDO tee -a "${DEFAULT_CONFIG_DIR}/config.toml" >/dev/null <<EOF
+
+[storage.s3]
+endpoint_url = "${STORAGE_S3_ENDPOINT}"
+region = "${STORAGE_S3_REGION:-auto}"
+bucket = "${STORAGE_S3_BUCKET}"
+access_key_id = "${STORAGE_S3_ACCESS_KEY}"
+secret_access_key = "${STORAGE_S3_SECRET_KEY}"
+EOF
+        fi
     fi
 
     if command -v systemctl >/dev/null 2>&1 && [ -d /etc/systemd/system ]; then
@@ -530,6 +621,13 @@ FLAMEBASE_AUTH_PORT=9099
 FLAMEBASE_FLAMESTORE_PORT=8080
 FLAMEBASE_STORAGE_PORT=9199
 FLAMEBASE_FUNCTIONS_PORT=5001
+FLAMEBAZE_STORAGE_PROVIDER=${STORAGE_PROVIDER}
+FLAMEBAZE_STORAGE_MAX_BYTES=${STORAGE_MAX_BYTES}
+FLAMEBAZE_STORAGE_S3_ENDPOINT=${STORAGE_S3_ENDPOINT}
+FLAMEBAZE_STORAGE_S3_REGION=${STORAGE_S3_REGION:-auto}
+FLAMEBAZE_STORAGE_S3_BUCKET=${STORAGE_S3_BUCKET}
+FLAMEBAZE_STORAGE_S3_ACCESS_KEY=${STORAGE_S3_ACCESS_KEY}
+FLAMEBAZE_STORAGE_S3_SECRET_KEY=${STORAGE_S3_SECRET_KEY}
 EOF
 
     curl -fsSL "https://raw.githubusercontent.com/flamebaze/installer/main/docker-compose.yml" -o "${TARGET_DIR}/docker-compose.yml"
