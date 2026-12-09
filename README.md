@@ -1,6 +1,6 @@
 # Flamebase Installer
 
-Fast, robust standalone installer for Flamebase Firebase-compatible services on Linux.
+Fast, robust standalone installer for Flamebase Firebase-compatible services on Linux and macOS (Apple Silicon & Intel).
 
 ## Usage
 
