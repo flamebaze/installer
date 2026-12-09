@@ -1,24 +1,36 @@
 [general]
-data_dir = "/var/lib/flamebase"
+data_dir = "/var/lib/flamebaze"
+environment = "production"
 log_level = "info"
 
 [auth]
 host = "0.0.0.0"
 port = 9099
+enabled = true
 
 [flamestore]
 host = "0.0.0.0"
 port = 8080
+enabled = true
 
 [storage]
 host = "0.0.0.0"
 port = 9199
+enabled = true
 
 [functions]
 host = "0.0.0.0"
 port = 5001
+enabled = true
 
 [console]
 host = "0.0.0.0"
 port = 4000
-admin_mode = "password"
+admin_mode = "password" # Options: password, none, external_jwt
+secure_cookie = false   # Set true when deployed behind HTTPS
+session_ttl_secs = 86400
+
+# [console.external_jwt]
+# issuer = "https://auth.example.com/"
+# audience = "flamebaze-console"
+# jwks_url = "https://auth.example.com/.well-known/jwks.json"

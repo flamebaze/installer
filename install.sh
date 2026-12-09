@@ -3,8 +3,8 @@ set -eu
 
 REPO="flamebaze/flamebaze"
 DEFAULT_PREFIX="/usr/local/bin"
-DEFAULT_CONFIG_DIR="/etc/flamebase"
-DEFAULT_DATA_DIR="/var/lib/flamebase"
+DEFAULT_CONFIG_DIR="/etc/flamebaze"
+DEFAULT_DATA_DIR="/var/lib/flamebaze"
 
 SERVICES="auth,flamestore,storage,functions"
 MODE=""
@@ -43,7 +43,7 @@ check_root() {
 detect_system() {
     OS="$(uname -s)"
     if [ "$OS" != "Linux" ]; then
-        log_error "Flamebase installer only supports Linux. Detected OS: $OS"
+        log_error "Flamebaze installer only supports Linux. Detected OS: $OS"
         exit 1
     fi
 
@@ -116,7 +116,7 @@ Options:
   --version <tag>            Release version to install (default: latest)
   --prefix <path>            Binary destination directory (default: /usr/local/bin)
   --yes, -y                  Non-interactive mode accepting all defaults
-  --uninstall                Stop services and remove Flamebase binaries (preserves config & data)
+  --uninstall                Stop services and remove Flamebaze binaries (preserves config & data)
   --purge                    With --uninstall, also remove config, data, and system user
   --help, -h                 Display this help message
 EOF
@@ -146,16 +146,16 @@ prompt_interactive() {
 }
 
 install_binary_mode() {
-    log_info "Installing Flamebase in standalone binary mode..."
+    log_info "Installing Flamebaze in standalone binary mode..."
 
     $SUDO mkdir -p "$PREFIX" "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR"
 
-    if ! id -u flamebase >/dev/null 2>&1; then
-        log_info "Creating dedicated system user: flamebase"
-        $SUDO useradd --system --no-create-home --user-group --shell /sbin/nologin flamebase || true
+    if ! id -u flamebaze >/dev/null 2>&1; then
+        log_info "Creating dedicated system user: flamebaze"
+        $SUDO useradd --system --no-create-home --user-group --shell /sbin/nologin flamebaze || true
     fi
 
-    $SUDO chown -R flamebase:flamebase "$DEFAULT_DATA_DIR"
+    $SUDO chown -R flamebaze:flamebaze "$DEFAULT_DATA_DIR"
 
     TMP_DIR="$(mktemp -d)"
     trap 'rm -rf "$TMP_DIR"' EXIT
@@ -167,17 +167,17 @@ install_binary_mode() {
         DOWNLOAD_URL="${BASE_URL}/download/${VERSION}"
     fi
 
-    BINS_TO_DOWNLOAD="flamebase-console"
+    BINS_TO_DOWNLOAD="flamebaze-console"
     OLD_IFS="$IFS"
     IFS=','
     for svc in $SERVICES; do
         svc_trimmed="$(echo "$svc" | tr -d ' ')"
         case "$svc_trimmed" in
-            auth) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebase-auth" ;;
-            flamestore) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebase-flamestore" ;;
-            storage) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebase-storage" ;;
+            auth) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebaze-auth" ;;
+            flamestore) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebaze-flamestore" ;;
+            storage) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebaze-storage" ;;
             functions)
-                BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebase-functions"
+                BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebaze-functions"
                 if ! command -v node >/dev/null 2>&1; then
                     log_warn "Functions service selected, but Node.js was not detected on PATH!"
                 fi
@@ -210,28 +210,35 @@ install_binary_mode() {
         $SUDO tee "${DEFAULT_CONFIG_DIR}/config.toml" >/dev/null <<EOF
 [general]
 data_dir = "${DEFAULT_DATA_DIR}"
+environment = "production"
 log_level = "info"
 
 [auth]
 host = "0.0.0.0"
 port = 9099
+enabled = true
 
 [flamestore]
 host = "0.0.0.0"
 port = 8080
+enabled = true
 
 [storage]
 host = "0.0.0.0"
 port = 9199
+enabled = true
 
 [functions]
 host = "0.0.0.0"
 port = 5001
+enabled = true
 
 [console]
 host = "0.0.0.0"
 port = 4000
 admin_mode = "password"
+secure_cookie = false
+session_ttl_secs = 86400
 EOF
     fi
 
@@ -241,13 +248,13 @@ EOF
             UNIT_FILE="/etc/systemd/system/${bin}.service"
             $SUDO tee "$UNIT_FILE" >/dev/null <<EOF
 [Unit]
-Description=Flamebase ${bin} service
+Description=Flamebaze ${bin} service
 After=network.target
 
 [Service]
 Type=simple
-User=flamebase
-Group=flamebase
+User=flamebaze
+Group=flamebaze
 ExecStart=${PREFIX}/${bin} --config ${DEFAULT_CONFIG_DIR}/config.toml
 Restart=on-failure
 RestartSec=5s
@@ -272,8 +279,8 @@ install_cli() {
     $SUDO mkdir -p "$PREFIX" "$DEFAULT_CONFIG_DIR"
 
     DOCKER_ABS_DIR=""
-    if [ "$MODE" = "docker" ] && [ -d "./flamebase" ]; then
-        DOCKER_ABS_DIR="$(cd ./flamebase && pwd)"
+    if [ "$MODE" = "docker" ] && [ -d "./flamebaze" ]; then
+        DOCKER_ABS_DIR="$(cd ./flamebaze && pwd)"
     fi
 
     $SUDO tee "${DEFAULT_CONFIG_DIR}/install.env" >/dev/null <<EOF
@@ -289,7 +296,7 @@ EOF
 #!/bin/sh
 set -eu
 
-CONFIG_DIR="${FLAMEBAZE_CONFIG_DIR:-/etc/flamebase}"
+CONFIG_DIR="${FLAMEBAZE_CONFIG_DIR:-/etc/flamebaze}"
 META_FILE="${CONFIG_DIR}/install.env"
 
 if [ ! -f "$META_FILE" ]; then
@@ -363,7 +370,7 @@ control_systemd() {
 
     if [ "$target" = "all" ]; then
         for svc in $(installed_services); do
-            unit="flamebase-${svc}.service"
+            unit="flamebaze-${svc}.service"
             if [ -f "/etc/systemd/system/${unit}" ]; then
                 if [ "$action" = "status" ]; then
                     $SUDO systemctl --no-pager status "$unit" || true
@@ -375,7 +382,7 @@ control_systemd() {
         done
     else
         validate_service "$target"
-        unit="flamebase-${target}.service"
+        unit="flamebaze-${target}.service"
         if [ ! -f "/etc/systemd/system/${unit}" ]; then
             echo "Error: Service '${target}' is not installed (${unit} not found)." >&2
             exit 1
@@ -449,7 +456,7 @@ cmd_logs() {
     if [ "$INSTALL_MODE" = "docker" ]; then
         docker compose -f "${DOCKER_DIR}/docker-compose.yml" logs --tail 100 $follow "$svc"
     else
-        $SUDO journalctl -u "flamebase-${svc}.service" -n 100 $follow
+        $SUDO journalctl -u "flamebaze-${svc}.service" -n 100 $follow
     fi
 }
 
@@ -460,14 +467,14 @@ cmd_admin() {
     fi
 
     if [ "$INSTALL_MODE" = "docker" ]; then
-        docker compose -f "${DOCKER_DIR}/docker-compose.yml" exec console flamebase-console admin "$@"
+        docker compose -f "${DOCKER_DIR}/docker-compose.yml" exec console flamebaze-console admin "$@"
     else
-        if [ "$(id -un)" = "flamebase" ]; then
-            "${PREFIX}/flamebase-console" --config "${CONFIG_DIR}/config.toml" admin "$@"
+        if [ "$(id -un)" = "flamebaze" ]; then
+            "${PREFIX}/flamebaze-console" --config "${CONFIG_DIR}/config.toml" admin "$@"
         elif command -v sudo >/dev/null 2>&1; then
-            sudo -u flamebase "${PREFIX}/flamebase-console" --config "${CONFIG_DIR}/config.toml" admin "$@"
+            sudo -u flamebaze "${PREFIX}/flamebaze-console" --config "${CONFIG_DIR}/config.toml" admin "$@"
         else
-            su -s /bin/sh flamebase -c "\"${PREFIX}/flamebase-console\" --config \"${CONFIG_DIR}/config.toml\" admin $*"
+            su -s /bin/sh flamebaze -c "\"${PREFIX}/flamebaze-console\" --config \"${CONFIG_DIR}/config.toml\" admin $*"
         fi
     fi
 }
@@ -512,24 +519,24 @@ CLI_EOF
 }
 
 install_docker_mode() {
-    log_info "Installing Flamebase in Docker Compose mode..."
+    log_info "Installing Flamebaze in Docker Compose mode..."
 
     if ! command -v docker >/dev/null 2>&1; then
         log_error "Docker is not installed. Please install Docker before proceeding."
         exit 1
     fi
 
-    TARGET_DIR="./flamebase"
+    TARGET_DIR="./flamebaze"
     mkdir -p "$TARGET_DIR"
 
     cat <<EOF > "${TARGET_DIR}/.env"
 COMPOSE_PROFILES=${SERVICES}
-FLAMEBASE_DATA_DIR=/var/lib/flamebase
-FLAMEBASE_CONSOLE_PORT=4000
-FLAMEBASE_AUTH_PORT=9099
-FLAMEBASE_FLAMESTORE_PORT=8080
-FLAMEBASE_STORAGE_PORT=9199
-FLAMEBASE_FUNCTIONS_PORT=5001
+FLAMEBAZE_DATA_DIR=/var/lib/flamebaze
+FLAMEBAZE_CONSOLE_PORT=4000
+FLAMEBAZE_AUTH_PORT=9099
+FLAMEBAZE_FLAMESTORE_PORT=8080
+FLAMEBAZE_STORAGE_PORT=9199
+FLAMEBAZE_FUNCTIONS_PORT=5001
 EOF
 
     curl -fsSL "https://raw.githubusercontent.com/flamebaze/installer/main/docker-compose.yml" -o "${TARGET_DIR}/docker-compose.yml"
@@ -541,7 +548,7 @@ EOF
 print_summary() {
     printf "\n"
     log_info "============================================================"
-    log_info " Flamebase Installation Complete!"
+    log_info " Flamebaze Installation Complete!"
     log_info " Console URL: http://localhost:4000"
     log_info "============================================================"
     printf "\n"
@@ -572,9 +579,9 @@ print_summary() {
     fi
 }
 
-uninstall_flamebase() {
+uninstall_flamebaze() {
     if [ $PURGE -eq 1 ] && [ $ASSUME_YES -eq 0 ]; then
-        printf "This will permanently delete Flamebase config (%s), data (%s / Docker volumes), and system user. Continue? [y/N]: " "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR"
+        printf "This will permanently delete Flamebaze config (%s), data (%s / Docker volumes), and system user. Continue? [y/N]: " "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR"
         read -r confirm </dev/tty || confirm="n"
         case "$confirm" in
             y|Y|yes|YES) ;;
@@ -585,23 +592,23 @@ uninstall_flamebase() {
         esac
     fi
 
-    if [ "$MODE" = "docker" ] || { [ -z "$MODE" ] && [ -f "./flamebase/docker-compose.yml" ]; }; then
-        log_info "Uninstalling Flamebase Docker deployment..."
+    if [ "$MODE" = "docker" ] || { [ -z "$MODE" ] && [ -f "./flamebaze/docker-compose.yml" ]; }; then
+        log_info "Uninstalling Flamebaze Docker deployment..."
         if [ $PURGE -eq 1 ]; then
-            docker compose -f ./flamebase/docker-compose.yml down -v || true
-            rm -rf ./flamebase
+            docker compose -f ./flamebaze/docker-compose.yml down -v || true
+            rm -rf ./flamebaze
             $SUDO rm -f "${PREFIX}/flamebaze" "${DEFAULT_CONFIG_DIR}/install.env"
-            log_info "Removed Docker containers, volumes, and ./flamebase directory."
+            log_info "Removed Docker containers, volumes, and ./flamebaze directory."
         else
-            docker compose -f ./flamebase/docker-compose.yml down || true
+            docker compose -f ./flamebaze/docker-compose.yml down || true
             $SUDO rm -f "${PREFIX}/flamebaze"
-            log_info "Stopped Docker containers (volumes and ./flamebase preserved). Use --purge to remove data."
+            log_info "Stopped Docker containers (volumes and ./flamebaze preserved). Use --purge to remove data."
         fi
         return
     fi
 
-    log_info "Uninstalling Flamebase binaries and services..."
-    ALL_BINS="flamebase-console flamebase-auth flamebase-flamestore flamebase-storage flamebase-functions"
+    log_info "Uninstalling Flamebaze binaries and services..."
+    ALL_BINS="flamebaze-console flamebaze-auth flamebaze-flamestore flamebaze-storage flamebaze-functions"
 
     if command -v systemctl >/dev/null 2>&1; then
         for bin in $ALL_BINS; do
@@ -611,18 +618,18 @@ uninstall_flamebase() {
         $SUDO systemctl daemon-reload || true
     fi
 
-    for bin in $ALL_BINS flamebase-uninstall flamebaze; do
+    for bin in $ALL_BINS flamebaze-uninstall flamebaze; do
         $SUDO rm -f "${PREFIX}/${bin}"
     done
 
     if [ $PURGE -eq 1 ]; then
         $SUDO rm -rf "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR"
-        if id -u flamebase >/dev/null 2>&1; then
-            $SUDO userdel flamebase >/dev/null 2>&1 || true
+        if id -u flamebaze >/dev/null 2>&1; then
+            $SUDO userdel flamebaze >/dev/null 2>&1 || true
         fi
-        log_info "Flamebase uninstalled and all config, data, and system user removed."
+        log_info "Flamebaze uninstalled and all config, data, and system user removed."
     else
-        log_info "Flamebase binaries and services removed. Config ($DEFAULT_CONFIG_DIR) and data ($DEFAULT_DATA_DIR) preserved."
+        log_info "Flamebaze binaries and services removed. Config ($DEFAULT_CONFIG_DIR) and data ($DEFAULT_DATA_DIR) preserved."
         log_info "Re-run with --uninstall --purge to remove all config and data."
     fi
 }
@@ -632,7 +639,7 @@ main() {
     parse_flags "$@"
     check_root
     if [ $UNINSTALL -eq 1 ]; then
-        uninstall_flamebase
+        uninstall_flamebaze
         exit 0
     fi
     prompt_interactive
