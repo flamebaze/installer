@@ -6,7 +6,8 @@ DEFAULT_PREFIX="/usr/local/bin"
 DEFAULT_CONFIG_DIR="/etc/flamebase"
 DEFAULT_DATA_DIR="/var/lib/flamebase"
 
-SERVICES="auth,flamestore,storage,functions"
+DEFAULT_SERVICES="auth,flamestore,storage,functions"
+SERVICES=""
 MODE=""
 VERSION="latest"
 PREFIX="$DEFAULT_PREFIX"
@@ -122,27 +123,314 @@ Options:
 EOF
 }
 
-prompt_interactive() {
-    if [ -z "$MODE" ]; then
-        if [ $ASSUME_YES -eq 1 ]; then
-            MODE="binary"
-        else
-            printf "Select installation mode [1=binary, 2=docker] (default: 1): "
-            read -r choice </dev/tty || choice="1"
-            case "$choice" in
-                2|docker) MODE="docker" ;;
-                *) MODE="binary" ;;
+tui_has_tty() {
+    [ -c /dev/tty ] && stty -g </dev/tty >/dev/null 2>&1
+}
+
+tui_read_key() {
+    _saved_stty="$(stty -g </dev/tty 2>/dev/null)" || return 1
+    stty -echo -icanon min 1 time 0 </dev/tty 2>/dev/null || return 1
+
+    _hex="$(dd bs=1 count=1 </dev/tty 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    case "$_hex" in
+        1b)
+            _hex2="$(dd bs=1 count=1 </dev/tty 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+            case "$_hex2" in
+                5b|4f)
+                    _hex3="$(dd bs=1 count=1 </dev/tty 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+                    case "$_hex3" in
+                        41) _key="UP" ;;
+                        42) _key="DOWN" ;;
+                        *) _key="OTHER" ;;
+                    esac
+                    ;;
+                *) _key="ESC" ;;
             esac
+            ;;
+        0a|0d|"") _key="ENTER" ;;
+        20) _key="SPACE" ;;
+        6b|4b) _key="UP" ;;
+        6a|4a) _key="DOWN" ;;
+        61|41) _key="ALL" ;;
+        79|59) _key="YES" ;;
+        6e|4e) _key="NO" ;;
+        *) _key="OTHER" ;;
+    esac
+
+    stty "$_saved_stty" </dev/tty 2>/dev/null || true
+}
+
+tui_banner() {
+    printf "\n\033[1;36m  Flamebase Installer\033[0m\n"
+    printf "  \033[2mConfigure your Flamebase installation\033[0m\n\n"
+}
+
+# tui_select <title> <default_idx> <label1|desc1> <label2|desc2> ...
+# Sets TUI_SELECTED_INDEX (0-based)
+tui_select() {
+    _title="$1"
+    _idx="$2"
+    shift 2
+    _count=$#
+
+    printf "\033[1;36m?\033[0m \033[1m%s\033[0m \033[2m(↑/↓ move, Enter confirm)\033[0m\n" "$_title"
+    printf "\033[?25l"
+
+    _first_draw=1
+    while true; do
+        if [ $_first_draw -eq 0 ]; then
+            printf "\033[%dA" "$_count"
         fi
+        _first_draw=0
+
+        _i=0
+        for _opt in "$@"; do
+            _label="${_opt%%|*}"
+            _desc="${_opt#*|}"
+            if [ "$_desc" = "$_opt" ]; then
+                _desc=""
+            fi
+            printf "\r\033[2K"
+            if [ $_i -eq $_idx ]; then
+                printf "  \033[36m❯\033[0m \033[1;36m%-24s\033[0m \033[2m%s\033[0m\n" "$_label" "$_desc"
+            else
+                printf "    %-24s \033[2m%s\033[0m\n" "$_label" "$_desc"
+            fi
+            _i=$((_i + 1))
+        done
+
+        tui_read_key || { _key="ENTER"; }
+        case "$_key" in
+            UP)
+                if [ $_idx -gt 0 ]; then
+                    _idx=$((_idx - 1))
+                else
+                    _idx=$((_count - 1))
+                fi
+                ;;
+            DOWN)
+                if [ $_idx -lt $((_count - 1)) ]; then
+                    _idx=$((_idx + 1))
+                else
+                    _idx=0
+                fi
+                ;;
+            ENTER)
+                break
+                ;;
+        esac
+    done
+
+    printf "\033[?25h"
+    printf "\033[%dA" $((_count + 1))
+    _i=0
+    while [ $_i -le $_count ]; do
+        printf "\r\033[2K\n"
+        _i=$((_i + 1))
+    done
+    printf "\033[%dA" $((_count + 1))
+
+    _i=0
+    _chosen_label=""
+    for _opt in "$@"; do
+        if [ $_i -eq $_idx ]; then
+            _chosen_label="${_opt%%|*}"
+            break
+        fi
+        _i=$((_i + 1))
+    done
+    printf "\033[32m✓\033[0m \033[1m%s:\033[0m \033[36m%s\033[0m\n" "$_title" "$_chosen_label"
+    TUI_SELECTED_INDEX=$_idx
+}
+
+# tui_confirm <question> <default_yes_0_or_1>
+# Returns 0 for Yes, 1 for No
+tui_confirm() {
+    _q="$1"
+    _def="$2"
+    if [ "$_def" -eq 1 ]; then
+        _start_idx=0
+    else
+        _start_idx=1
     fi
 
-    if [ -z "$SERVICES" ] && [ $ASSUME_YES -eq 0 ]; then
-        printf "Select services to enable (auth,flamestore,storage,functions) [default: all]: "
-        read -r s_input </dev/tty || s_input=""
-        if [ -n "$s_input" ]; then
-            SERVICES="$s_input"
-        fi
+    if ! tui_has_tty; then
+        [ "$_def" -eq 1 ]
+        return $?
     fi
+
+    _idx=$_start_idx
+    printf "\033[1;36m?\033[0m \033[1m%s\033[0m \033[2m(←/→ or y/n, Enter confirm)\033[0m " "$_q"
+    printf "\033[?25l"
+
+    while true; do
+        if [ $_idx -eq 0 ]; then
+            printf "\r\033[2K\033[1;36m?\033[0m \033[1m%s\033[0m  \033[36m❯ Yes\033[0m / \033[2mNo\033[0m" "$_q"
+        else
+            printf "\r\033[2K\033[1;36m?\033[0m \033[1m%s\033[0m  \033[2mYes\033[0m / \033[36m❯ No\033[0m" "$_q"
+        fi
+
+        tui_read_key || { _key="ENTER"; }
+        case "$_key" in
+            UP|DOWN|SPACE)
+                _idx=$((1 - _idx))
+                ;;
+            YES)
+                _idx=0
+                break
+                ;;
+            NO)
+                _idx=1
+                break
+                ;;
+            ENTER)
+                break
+                ;;
+        esac
+    done
+
+    printf "\033[?25h"
+    if [ $_idx -eq 0 ]; then
+        printf "\r\033[2K\033[32m✓\033[0m \033[1m%s:\033[0m \033[36mYes\033[0m\n" "$_q"
+        return 0
+    else
+        printf "\r\033[2K\033[32m✓\033[0m \033[1m%s:\033[0m \033[2mNo\033[0m\n" "$_q"
+        return 1
+    fi
+}
+
+# tui_multiselect_services
+# All services are selected by default (recommended). Sets SERVICES.
+tui_multiselect_services() {
+    _title="Select services to enable (all selected by default - recommended)"
+    _s0=1; _s1=1; _s2=1; _s3=1
+    _idx=0
+    _count=4
+
+    printf "\033[1;36m?\033[0m \033[1m%s\033[0m\n" "$_title"
+    printf "  \033[2m(↑/↓ move, Space toggle, a toggle all, Enter confirm)\033[0m\n"
+    printf "\033[?25l"
+
+    _first_draw=1
+    while true; do
+        if [ $_first_draw -eq 0 ]; then
+            printf "\033[%dA" "$_count"
+        fi
+        _first_draw=0
+
+        _i=0
+        while [ $_i -lt $_count ]; do
+            case $_i in
+                0) _name="auth"; _desc="Authentication & user management (recommended)"; _sel=$_s0 ;;
+                1) _name="flamestore"; _desc="Realtime document database (recommended)"; _sel=$_s1 ;;
+                2) _name="storage"; _desc="Object & file storage (recommended)"; _sel=$_s2 ;;
+                3) _name="functions"; _desc="Serverless edge functions (recommended)"; _sel=$_s3 ;;
+            esac
+
+            printf "\r\033[2K"
+            if [ $_i -eq $_idx ]; then
+                _ptr="\033[36m❯\033[0m"
+                _nfmt="\033[1;36m%-13s\033[0m"
+            else
+                _ptr=" "
+                _nfmt="%-13s"
+            fi
+
+            if [ "$_sel" -eq 1 ]; then
+                _box="\033[32m◉\033[0m"
+            else
+                _box="\033[2m◯\033[0m"
+            fi
+
+            printf "  %b %b ${_nfmt} \033[2m%s\033[0m\n" "$_ptr" "$_box" "$_name" "$_desc"
+            _i=$((_i + 1))
+        done
+
+        tui_read_key || { _key="ENTER"; }
+        case "$_key" in
+            UP)
+                if [ $_idx -gt 0 ]; then
+                    _idx=$((_idx - 1))
+                else
+                    _idx=$((_count - 1))
+                fi
+                ;;
+            DOWN)
+                if [ $_idx -lt $((_count - 1)) ]; then
+                    _idx=$((_idx + 1))
+                else
+                    _idx=0
+                fi
+                ;;
+            SPACE)
+                case $_idx in
+                    0) _s0=$((1 - _s0)) ;;
+                    1) _s1=$((1 - _s1)) ;;
+                    2) _s2=$((1 - _s2)) ;;
+                    3) _s3=$((1 - _s3)) ;;
+                esac
+                ;;
+            ALL)
+                if [ $_s0 -eq 1 ] && [ $_s1 -eq 1 ] && [ $_s2 -eq 1 ] && [ $_s3 -eq 1 ]; then
+                    _s0=0; _s1=0; _s2=0; _s3=0
+                else
+                    _s0=1; _s1=1; _s2=1; _s3=1
+                fi
+                ;;
+            ENTER)
+                break
+                ;;
+        esac
+    done
+
+    printf "\033[?25h"
+    printf "\033[%dA" $((_count + 2))
+    _i=0
+    while [ $_i -le $((_count + 1)) ]; do
+        printf "\r\033[2K\n"
+        _i=$((_i + 1))
+    done
+    printf "\033[%dA" $((_count + 2))
+
+    _res=""
+    [ $_s0 -eq 1 ] && _res="${_res}auth,"
+    [ $_s1 -eq 1 ] && _res="${_res}flamestore,"
+    [ $_s2 -eq 1 ] && _res="${_res}storage,"
+    [ $_s3 -eq 1 ] && _res="${_res}functions,"
+    SERVICES="${_res%,}"
+
+    if [ -n "$SERVICES" ]; then
+        printf "\033[32m✓\033[0m \033[1mServices enabled:\033[0m \033[36m%s\033[0m\n" "$SERVICES"
+    else
+        printf "\033[32m✓\033[0m \033[1mServices enabled:\033[0m \033[2mnone (console only)\033[0m\n"
+    fi
+}
+
+prompt_interactive() {
+    if [ $ASSUME_YES -eq 1 ] || ! tui_has_tty; then
+        [ -z "$MODE" ] && MODE="binary"
+        [ -z "$SERVICES" ] && SERVICES="$DEFAULT_SERVICES"
+        return
+    fi
+
+    if [ -z "$MODE" ] || [ -z "$SERVICES" ]; then
+        tui_banner
+    fi
+
+    if [ -z "$MODE" ]; then
+        tui_select "Select installation mode" 0 \
+            "Binary (Recommended)|Standalone systemd services" \
+            "Docker|Docker Compose container stack"
+        case "$TUI_SELECTED_INDEX" in
+            1) MODE="docker" ;;
+            *) MODE="binary" ;;
+        esac
+    fi
+
+    if [ -z "$SERVICES" ]; then
+        tui_multiselect_services
+    fi
+    printf "\n"
 }
 
 install_binary_mode() {
@@ -561,28 +849,19 @@ print_summary() {
     CMD="flamebaze admin create admin"
     printf "  Command: %s\n\n" "$CMD"
 
-    if [ $ASSUME_YES -eq 0 ] && [ -t 0 ]; then
-        printf "Would you like to run this command now to create an admin? [y/N]: "
-        read -r answer </dev/tty || answer="n"
-        case "$answer" in
-            y|Y|yes|YES)
-                "${PREFIX}/flamebaze" admin create admin
-                ;;
-        esac
+    if [ $ASSUME_YES -eq 0 ] && tui_has_tty; then
+        if tui_confirm "Would you like to run this command now to create an admin?" 0; then
+            "${PREFIX}/flamebaze" admin create admin
+        fi
     fi
 }
 
 uninstall_flamebase() {
     if [ $PURGE -eq 1 ] && [ $ASSUME_YES -eq 0 ]; then
-        printf "This will permanently delete Flamebase config (%s), data (%s / Docker volumes), and system user. Continue? [y/N]: " "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR"
-        read -r confirm </dev/tty || confirm="n"
-        case "$confirm" in
-            y|Y|yes|YES) ;;
-            *)
-                log_info "Purge cancelled."
-                exit 0
-                ;;
-        esac
+        if ! tui_confirm "Permanently delete Flamebase config ($DEFAULT_CONFIG_DIR), data ($DEFAULT_DATA_DIR / Docker volumes), and system user?" 0; then
+            log_info "Purge cancelled."
+            exit 0
+        fi
     fi
 
     if [ "$MODE" = "docker" ] || { [ -z "$MODE" ] && [ -f "./flamebase/docker-compose.yml" ]; }; then
