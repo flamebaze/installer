@@ -4,9 +4,14 @@ Fast, robust standalone installer for Flamebaze Firebase-compatible services on 
 
 ## Usage
 
-### Interactive One-Liner
+### Interactive One-Liner (Linux / macOS)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/flamebaze/installer/main/install.sh | sh
+```
+
+### Interactive One-Liner (Windows PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/flamebaze/installer/main/install.ps1 | iex
 ```
 
 ### Unattended Binary Installation
