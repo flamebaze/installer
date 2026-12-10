@@ -3,19 +3,24 @@ set -eu
 
 REPO="flamebaze/flamebaze"
 DEFAULT_PREFIX="/usr/local/bin"
-DEFAULT_CONFIG_DIR="/etc/flamebase"
-DEFAULT_DATA_DIR="/var/lib/flamebase"
-LAUNCH_AGENTS_DIR=""
-TARGET_OS="linux"
-ARCHIVE_SUFFIX="linux"
+DEFAULT_CONFIG_DIR="/etc/flamebaze"
+DEFAULT_DATA_DIR="/var/lib/flamebaze"
 
-SERVICES="auth,flamestore,storage,functions"
+DEFAULT_SERVICES="auth,flamestore,storage,functions"
+SERVICES=""
 MODE=""
 VERSION="latest"
 PREFIX="$DEFAULT_PREFIX"
 ASSUME_YES=0
 UNINSTALL=0
 PURGE=0
+STORAGE_PROVIDER=""
+STORAGE_MAX_GB=""
+STORAGE_S3_ENDPOINT=""
+STORAGE_S3_REGION=""
+STORAGE_S3_BUCKET=""
+STORAGE_S3_ACCESS_KEY=""
+STORAGE_S3_SECRET_KEY=""
 
 log_info() {
     printf "\033[32m[INFO]\033[0m %s\n" "$*"
@@ -115,6 +120,14 @@ parse_flags() {
                 PREFIX="$2"
                 shift 2
                 ;;
+            --storage-provider)
+                STORAGE_PROVIDER="$2"
+                shift 2
+                ;;
+            --storage-max-gb)
+                STORAGE_MAX_GB="$2"
+                shift 2
+                ;;
             --yes|-y)
                 ASSUME_YES=1
                 shift 1
@@ -149,38 +162,386 @@ Options:
   --services <svc1,svc2>     Comma-separated list (auth, flamestore, storage, functions)
   --version <tag>            Release version to install (default: latest)
   --prefix <path>            Binary destination directory (default: /usr/local/bin)
+  --storage-provider <type>  Storage backend: local, s3, or r2 (default: local)
+  --storage-max-gb <gb>      Max local storage limit in GB (default: 10)
   --yes, -y                  Non-interactive mode accepting all defaults
-  --uninstall                Stop services and remove Flamebase binaries (preserves config & data)
+  --uninstall                Stop services and remove Flamebaze binaries (preserves config & data)
   --purge                    With --uninstall, also remove config, data, and system user
   --help, -h                 Display this help message
 EOF
 }
 
-prompt_interactive() {
-    if [ -z "$MODE" ]; then
-        if [ $ASSUME_YES -eq 1 ]; then
-            MODE="binary"
-        else
-            printf "Select installation mode [1=binary, 2=docker] (default: 1): "
-            read -r choice </dev/tty || choice="1"
-            case "$choice" in
-                2|docker) MODE="docker" ;;
-                *) MODE="binary" ;;
+tui_has_tty() {
+    [ -c /dev/tty ] && stty -g </dev/tty >/dev/null 2>&1
+}
+
+tui_read_key() {
+    _saved_stty="$(stty -g </dev/tty 2>/dev/null)" || return 1
+    stty -echo -icanon min 1 time 0 </dev/tty 2>/dev/null || return 1
+
+    _hex="$(dd bs=1 count=1 </dev/tty 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    case "$_hex" in
+        1b)
+            _hex2="$(dd bs=1 count=1 </dev/tty 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+            case "$_hex2" in
+                5b|4f)
+                    _hex3="$(dd bs=1 count=1 </dev/tty 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+                    case "$_hex3" in
+                        41) _key="UP" ;;
+                        42) _key="DOWN" ;;
+                        *) _key="OTHER" ;;
+                    esac
+                    ;;
+                *) _key="ESC" ;;
             esac
+            ;;
+        0a|0d|"") _key="ENTER" ;;
+        20) _key="SPACE" ;;
+        6b|4b) _key="UP" ;;
+        6a|4a) _key="DOWN" ;;
+        61|41) _key="ALL" ;;
+        79|59) _key="YES" ;;
+        6e|4e) _key="NO" ;;
+        *) _key="OTHER" ;;
+    esac
+
+    stty "$_saved_stty" </dev/tty 2>/dev/null || true
+}
+
+tui_banner() {
+    printf "\n\033[1;36m  Flamebase Installer\033[0m\n"
+    printf "  \033[2mConfigure your Flamebase installation\033[0m\n\n"
+}
+
+# tui_select <title> <default_idx> <label1|desc1> <label2|desc2> ...
+# Sets TUI_SELECTED_INDEX (0-based)
+tui_select() {
+    _title="$1"
+    _idx="$2"
+    shift 2
+    _count=$#
+
+    printf "\033[1;36m?\033[0m \033[1m%s\033[0m \033[2m(↑/↓ move, Enter confirm)\033[0m\n" "$_title"
+    printf "\033[?25l"
+
+    _first_draw=1
+    while true; do
+        if [ $_first_draw -eq 0 ]; then
+            printf "\033[%dA" "$_count"
         fi
+        _first_draw=0
+
+        _i=0
+        for _opt in "$@"; do
+            _label="${_opt%%|*}"
+            _desc="${_opt#*|}"
+            if [ "$_desc" = "$_opt" ]; then
+                _desc=""
+            fi
+            printf "\r\033[2K"
+            if [ $_i -eq $_idx ]; then
+                printf "  \033[36m❯\033[0m \033[1;36m%-24s\033[0m \033[2m%s\033[0m\n" "$_label" "$_desc"
+            else
+                printf "    %-24s \033[2m%s\033[0m\n" "$_label" "$_desc"
+            fi
+            _i=$((_i + 1))
+        done
+
+        tui_read_key || { _key="ENTER"; }
+        case "$_key" in
+            UP)
+                if [ $_idx -gt 0 ]; then
+                    _idx=$((_idx - 1))
+                else
+                    _idx=$((_count - 1))
+                fi
+                ;;
+            DOWN)
+                if [ $_idx -lt $((_count - 1)) ]; then
+                    _idx=$((_idx + 1))
+                else
+                    _idx=0
+                fi
+                ;;
+            ENTER)
+                break
+                ;;
+        esac
+    done
+
+    printf "\033[?25h"
+    printf "\033[%dA" $((_count + 1))
+    _i=0
+    while [ $_i -le $_count ]; do
+        printf "\r\033[2K\n"
+        _i=$((_i + 1))
+    done
+    printf "\033[%dA" $((_count + 1))
+
+    _i=0
+    _chosen_label=""
+    for _opt in "$@"; do
+        if [ $_i -eq $_idx ]; then
+            _chosen_label="${_opt%%|*}"
+            break
+        fi
+        _i=$((_i + 1))
+    done
+    printf "\033[32m✓\033[0m \033[1m%s:\033[0m \033[36m%s\033[0m\n" "$_title" "$_chosen_label"
+    TUI_SELECTED_INDEX=$_idx
+}
+
+# tui_confirm <question> <default_yes_0_or_1>
+# Returns 0 for Yes, 1 for No
+tui_confirm() {
+    _q="$1"
+    _def="$2"
+    if [ "$_def" -eq 1 ]; then
+        _start_idx=0
+    else
+        _start_idx=1
     fi
 
-    if [ -z "$SERVICES" ] && [ $ASSUME_YES -eq 0 ]; then
-        printf "Select services to enable (auth,flamestore,storage,functions) [default: all]: "
-        read -r s_input </dev/tty || s_input=""
-        if [ -n "$s_input" ]; then
-            SERVICES="$s_input"
+    if ! tui_has_tty; then
+        [ "$_def" -eq 1 ]
+        return $?
+    fi
+
+    _idx=$_start_idx
+    printf "\033[1;36m?\033[0m \033[1m%s\033[0m \033[2m(←/→ or y/n, Enter confirm)\033[0m " "$_q"
+    printf "\033[?25l"
+
+    while true; do
+        if [ $_idx -eq 0 ]; then
+            printf "\r\033[2K\033[1;36m?\033[0m \033[1m%s\033[0m  \033[36m❯ Yes\033[0m / \033[2mNo\033[0m" "$_q"
+        else
+            printf "\r\033[2K\033[1;36m?\033[0m \033[1m%s\033[0m  \033[2mYes\033[0m / \033[36m❯ No\033[0m" "$_q"
         fi
+
+        tui_read_key || { _key="ENTER"; }
+        case "$_key" in
+            UP|DOWN|SPACE)
+                _idx=$((1 - _idx))
+                ;;
+            YES)
+                _idx=0
+                break
+                ;;
+            NO)
+                _idx=1
+                break
+                ;;
+            ENTER)
+                break
+                ;;
+        esac
+    done
+
+    printf "\033[?25h"
+    if [ $_idx -eq 0 ]; then
+        printf "\r\033[2K\033[32m✓\033[0m \033[1m%s:\033[0m \033[36mYes\033[0m\n" "$_q"
+        return 0
+    else
+        printf "\r\033[2K\033[32m✓\033[0m \033[1m%s:\033[0m \033[2mNo\033[0m\n" "$_q"
+        return 1
     fi
 }
 
+# tui_multiselect_services
+# All services are selected by default (recommended). Sets SERVICES.
+tui_multiselect_services() {
+    _title="Select services to enable (all selected by default - recommended)"
+    _s0=1; _s1=1; _s2=1; _s3=1
+    _idx=0
+    _count=4
+
+    printf "\033[1;36m?\033[0m \033[1m%s\033[0m\n" "$_title"
+    printf "  \033[2m(↑/↓ move, Space toggle, a toggle all, Enter confirm)\033[0m\n"
+    printf "\033[?25l"
+
+    _first_draw=1
+    while true; do
+        if [ $_first_draw -eq 0 ]; then
+            printf "\033[%dA" "$_count"
+        fi
+        _first_draw=0
+
+        _i=0
+        while [ $_i -lt $_count ]; do
+            case $_i in
+                0) _name="auth"; _desc="Authentication & user management (recommended)"; _sel=$_s0 ;;
+                1) _name="flamestore"; _desc="Realtime document database (recommended)"; _sel=$_s1 ;;
+                2) _name="storage"; _desc="Object & file storage (recommended)"; _sel=$_s2 ;;
+                3) _name="functions"; _desc="Serverless edge functions (recommended)"; _sel=$_s3 ;;
+            esac
+
+            printf "\r\033[2K"
+            if [ $_i -eq $_idx ]; then
+                _ptr="\033[36m❯\033[0m"
+                _nfmt="\033[1;36m%-13s\033[0m"
+            else
+                _ptr=" "
+                _nfmt="%-13s"
+            fi
+
+            if [ "$_sel" -eq 1 ]; then
+                _box="\033[32m◉\033[0m"
+            else
+                _box="\033[2m◯\033[0m"
+            fi
+
+            printf "  %b %b ${_nfmt} \033[2m%s\033[0m\n" "$_ptr" "$_box" "$_name" "$_desc"
+            _i=$((_i + 1))
+        done
+
+        tui_read_key || { _key="ENTER"; }
+        case "$_key" in
+            UP)
+                if [ $_idx -gt 0 ]; then
+                    _idx=$((_idx - 1))
+                else
+                    _idx=$((_count - 1))
+                fi
+                ;;
+            DOWN)
+                if [ $_idx -lt $((_count - 1)) ]; then
+                    _idx=$((_idx + 1))
+                else
+                    _idx=0
+                fi
+                ;;
+            SPACE)
+                case $_idx in
+                    0) _s0=$((1 - _s0)) ;;
+                    1) _s1=$((1 - _s1)) ;;
+                    2) _s2=$((1 - _s2)) ;;
+                    3) _s3=$((1 - _s3)) ;;
+                esac
+                ;;
+            ALL)
+                if [ $_s0 -eq 1 ] && [ $_s1 -eq 1 ] && [ $_s2 -eq 1 ] && [ $_s3 -eq 1 ]; then
+                    _s0=0; _s1=0; _s2=0; _s3=0
+                else
+                    _s0=1; _s1=1; _s2=1; _s3=1
+                fi
+                ;;
+            ENTER)
+                break
+                ;;
+        esac
+    done
+
+    printf "\033[?25h"
+    printf "\033[%dA" $((_count + 2))
+    _i=0
+    while [ $_i -le $((_count + 1)) ]; do
+        printf "\r\033[2K\n"
+        _i=$((_i + 1))
+    done
+    printf "\033[%dA" $((_count + 2))
+
+    _res=""
+    [ $_s0 -eq 1 ] && _res="${_res}auth,"
+    [ $_s1 -eq 1 ] && _res="${_res}flamestore,"
+    [ $_s2 -eq 1 ] && _res="${_res}storage,"
+    [ $_s3 -eq 1 ] && _res="${_res}functions,"
+    SERVICES="${_res%,}"
+
+    if [ -n "$SERVICES" ]; then
+        printf "\033[32m✓\033[0m \033[1mServices enabled:\033[0m \033[36m%s\033[0m\n" "$SERVICES"
+    else
+        printf "\033[32m✓\033[0m \033[1mServices enabled:\033[0m \033[2mnone (console only)\033[0m\n"
+    fi
+
+    case ",${SERVICES}," in
+        *,storage,*)
+            if [ -z "$STORAGE_PROVIDER" ]; then
+                if [ $ASSUME_YES -eq 1 ]; then
+                    STORAGE_PROVIDER="local"
+                else
+                    printf "Select storage provider [1=local, 2=s3, 3=r2] (default: 1): "
+                    read -r sp_choice </dev/tty || sp_choice="1"
+                    case "$sp_choice" in
+                        2|s3) STORAGE_PROVIDER="s3" ;;
+                        3|r2) STORAGE_PROVIDER="r2" ;;
+                        *) STORAGE_PROVIDER="local" ;;
+                    esac
+                fi
+            fi
+
+            if [ "$STORAGE_PROVIDER" = "local" ]; then
+                if [ -z "$STORAGE_MAX_GB" ]; then
+                    if [ $ASSUME_YES -eq 1 ]; then
+                        STORAGE_MAX_GB="10"
+                    else
+                        printf "Max local storage limit in GB (prevents filling 100%% of disk) [default: 10]: "
+                        read -r max_gb </dev/tty || max_gb=""
+                        STORAGE_MAX_GB="${max_gb:-10}"
+                    fi
+                fi
+            elif [ "$STORAGE_PROVIDER" = "s3" ] || [ "$STORAGE_PROVIDER" = "r2" ]; then
+                if [ $ASSUME_YES -eq 0 ]; then
+                    if [ "$STORAGE_PROVIDER" = "r2" ]; then
+                        printf "Cloudflare R2 Account ID or Endpoint URL: "
+                        read -r r2_input </dev/tty || r2_input=""
+                        case "$r2_input" in
+                            http://*|https://*) STORAGE_S3_ENDPOINT="$r2_input" ;;
+                            "") STORAGE_S3_ENDPOINT="" ;;
+                            *) STORAGE_S3_ENDPOINT="https://${r2_input}.r2.cloudflarestorage.com" ;;
+                        esac
+                        STORAGE_S3_REGION="auto"
+                    else
+                        printf "S3 Endpoint URL (leave blank for AWS default): "
+                        read -r STORAGE_S3_ENDPOINT </dev/tty || STORAGE_S3_ENDPOINT=""
+                        printf "AWS Region [default: us-east-1]: "
+                        read -r s3_reg </dev/tty || s3_reg=""
+                        STORAGE_S3_REGION="${s3_reg:-us-east-1}"
+                    fi
+                    printf "Backing bucket name: "
+                    read -r STORAGE_S3_BUCKET </dev/tty || STORAGE_S3_BUCKET=""
+                    printf "Access Key ID: "
+                    read -r STORAGE_S3_ACCESS_KEY </dev/tty || STORAGE_S3_ACCESS_KEY=""
+                    printf "Secret Access Key: "
+                    read -r STORAGE_S3_SECRET_KEY </dev/tty || STORAGE_S3_SECRET_KEY=""
+                fi
+            fi
+            ;;
+    esac
+
+    STORAGE_PROVIDER="${STORAGE_PROVIDER:-local}"
+    STORAGE_MAX_GB="${STORAGE_MAX_GB:-10}"
+    STORAGE_MAX_BYTES="$((STORAGE_MAX_GB * 1073741824))"
+}
+
+prompt_interactive() {
+    if [ $ASSUME_YES -eq 1 ] || ! tui_has_tty; then
+        [ -z "$MODE" ] && MODE="binary"
+        [ -z "$SERVICES" ] && SERVICES="$DEFAULT_SERVICES"
+        return
+    fi
+
+    if [ -z "$MODE" ] || [ -z "$SERVICES" ]; then
+        tui_banner
+    fi
+
+    if [ -z "$MODE" ]; then
+        tui_select "Select installation mode" 0 \
+            "Binary (Recommended)|Standalone systemd services" \
+            "Docker|Docker Compose container stack"
+        case "$TUI_SELECTED_INDEX" in
+            1) MODE="docker" ;;
+            *) MODE="binary" ;;
+        esac
+    fi
+
+    if [ -z "$SERVICES" ]; then
+        tui_multiselect_services
+    fi
+    printf "\n"
+}
+
 install_binary_mode() {
-    log_info "Installing Flamebase in standalone binary mode..."
+    log_info "Installing Flamebaze in standalone binary mode..."
 
     if [ "$TARGET_OS" = "darwin" ]; then
         mkdir -p "$PREFIX" "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR" "${DEFAULT_DATA_DIR}/logs" "$LAUNCH_AGENTS_DIR"
@@ -194,6 +555,12 @@ install_binary_mode() {
 
         $SUDO chown -R flamebase:flamebase "$DEFAULT_DATA_DIR"
     fi
+    if ! id -u flamebaze >/dev/null 2>&1; then
+        log_info "Creating dedicated system user: flamebaze"
+        $SUDO useradd --system --no-create-home --user-group --shell /sbin/nologin flamebaze || true
+    fi
+
+    $SUDO chown -R flamebaze:flamebaze "$DEFAULT_DATA_DIR"
 
     TMP_DIR="$(mktemp -d)"
     trap 'rm -rf "$TMP_DIR"' EXIT
@@ -205,17 +572,17 @@ install_binary_mode() {
         DOWNLOAD_URL="${BASE_URL}/download/${VERSION}"
     fi
 
-    BINS_TO_DOWNLOAD="flamebase-console"
+    BINS_TO_DOWNLOAD="flamebaze-console"
     OLD_IFS="$IFS"
     IFS=','
     for svc in $SERVICES; do
         svc_trimmed="$(echo "$svc" | tr -d ' ')"
         case "$svc_trimmed" in
-            auth) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebase-auth" ;;
-            flamestore) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebase-flamestore" ;;
-            storage) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebase-storage" ;;
+            auth) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebaze-auth" ;;
+            flamestore) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebaze-flamestore" ;;
+            storage) BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebaze-storage" ;;
             functions)
-                BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebase-functions"
+                BINS_TO_DOWNLOAD="$BINS_TO_DOWNLOAD flamebaze-functions"
                 if ! command -v node >/dev/null 2>&1; then
                     log_warn "Functions service selected, but Node.js was not detected on PATH!"
                 fi
@@ -254,29 +621,51 @@ install_binary_mode() {
         $SUDO tee "${DEFAULT_CONFIG_DIR}/config.toml" >/dev/null <<EOF
 [general]
 data_dir = "${DEFAULT_DATA_DIR}"
+environment = "production"
 log_level = "info"
 
 [auth]
 host = "0.0.0.0"
 port = 9099
+enabled = true
 
 [flamestore]
 host = "0.0.0.0"
 port = 8080
+enabled = true
 
 [storage]
 host = "0.0.0.0"
 port = 9199
+provider = "${STORAGE_PROVIDER}"
+max_storage_bytes = ${STORAGE_MAX_BYTES}
+max_file_size_bytes = 104857600
+min_free_disk_bytes = 1073741824
+enabled = true
 
 [functions]
 host = "0.0.0.0"
 port = 5001
+enabled = true
 
 [console]
 host = "0.0.0.0"
 port = 4000
 admin_mode = "password"
+secure_cookie = false
+session_ttl_secs = 86400
 EOF
+        if [ "$STORAGE_PROVIDER" = "s3" ] || [ "$STORAGE_PROVIDER" = "r2" ]; then
+            $SUDO tee -a "${DEFAULT_CONFIG_DIR}/config.toml" >/dev/null <<EOF
+
+[storage.s3]
+endpoint_url = "${STORAGE_S3_ENDPOINT}"
+region = "${STORAGE_S3_REGION:-auto}"
+bucket = "${STORAGE_S3_BUCKET}"
+access_key_id = "${STORAGE_S3_ACCESS_KEY}"
+secret_access_key = "${STORAGE_S3_SECRET_KEY}"
+EOF
+        fi
     fi
 
     if [ "$TARGET_OS" = "darwin" ]; then
@@ -318,13 +707,13 @@ EOF
             UNIT_FILE="/etc/systemd/system/${bin}.service"
             $SUDO tee "$UNIT_FILE" >/dev/null <<EOF
 [Unit]
-Description=Flamebase ${bin} service
+Description=Flamebaze ${bin} service
 After=network.target
 
 [Service]
 Type=simple
-User=flamebase
-Group=flamebase
+User=flamebaze
+Group=flamebaze
 ExecStart=${PREFIX}/${bin} --config ${DEFAULT_CONFIG_DIR}/config.toml
 Restart=on-failure
 RestartSec=5s
@@ -349,8 +738,8 @@ install_cli() {
     $SUDO mkdir -p "$PREFIX" "$DEFAULT_CONFIG_DIR"
 
     DOCKER_ABS_DIR=""
-    if [ "$MODE" = "docker" ] && [ -d "./flamebase" ]; then
-        DOCKER_ABS_DIR="$(cd ./flamebase && pwd)"
+    if [ "$MODE" = "docker" ] && [ -d "./flamebaze" ]; then
+        DOCKER_ABS_DIR="$(cd ./flamebaze && pwd)"
     fi
 
     $SUDO tee "${DEFAULT_CONFIG_DIR}/install.env" >/dev/null <<EOF
@@ -368,7 +757,7 @@ EOF
 #!/bin/sh
 set -eu
 
-CONFIG_DIR="${FLAMEBAZE_CONFIG_DIR:-/etc/flamebase}"
+CONFIG_DIR="${FLAMEBAZE_CONFIG_DIR:-/etc/flamebaze}"
 META_FILE="${CONFIG_DIR}/install.env"
 
 if [ ! -f "$META_FILE" ]; then
@@ -442,7 +831,7 @@ control_systemd() {
 
     if [ "$target" = "all" ]; then
         for svc in $(installed_services); do
-            unit="flamebase-${svc}.service"
+            unit="flamebaze-${svc}.service"
             if [ -f "/etc/systemd/system/${unit}" ]; then
                 if [ "$action" = "status" ]; then
                     $SUDO systemctl --no-pager status "$unit" || true
@@ -454,7 +843,7 @@ control_systemd() {
         done
     else
         validate_service "$target"
-        unit="flamebase-${target}.service"
+        unit="flamebaze-${target}.service"
         if [ ! -f "/etc/systemd/system/${unit}" ]; then
             echo "Error: Service '${target}' is not installed (${unit} not found)." >&2
             exit 1
@@ -570,7 +959,7 @@ cmd_logs() {
     elif [ "${INSTALL_OS:-linux}" = "darwin" ]; then
         tail -n 100 $follow "${DATA_DIR}/logs/flamebase-${svc}.log"
     else
-        $SUDO journalctl -u "flamebase-${svc}.service" -n 100 $follow
+        $SUDO journalctl -u "flamebaze-${svc}.service" -n 100 $follow
     fi
 }
 
@@ -584,13 +973,14 @@ cmd_admin() {
         docker compose -f "${DOCKER_DIR}/docker-compose.yml" exec console flamebase-console admin "$@"
     elif [ "${INSTALL_OS:-linux}" = "darwin" ]; then
         "${PREFIX}/flamebase-console" --config "${CONFIG_DIR}/config.toml" admin "$@"
+        docker compose -f "${DOCKER_DIR}/docker-compose.yml" exec console flamebaze-console admin "$@"
     else
-        if [ "$(id -un)" = "flamebase" ]; then
-            "${PREFIX}/flamebase-console" --config "${CONFIG_DIR}/config.toml" admin "$@"
+        if [ "$(id -un)" = "flamebaze" ]; then
+            "${PREFIX}/flamebaze-console" --config "${CONFIG_DIR}/config.toml" admin "$@"
         elif command -v sudo >/dev/null 2>&1; then
-            sudo -u flamebase "${PREFIX}/flamebase-console" --config "${CONFIG_DIR}/config.toml" admin "$@"
+            sudo -u flamebaze "${PREFIX}/flamebaze-console" --config "${CONFIG_DIR}/config.toml" admin "$@"
         else
-            su -s /bin/sh flamebase -c "\"${PREFIX}/flamebase-console\" --config \"${CONFIG_DIR}/config.toml\" admin $*"
+            su -s /bin/sh flamebaze -c "\"${PREFIX}/flamebaze-console\" --config \"${CONFIG_DIR}/config.toml\" admin $*"
         fi
     fi
 }
@@ -635,14 +1025,14 @@ CLI_EOF
 }
 
 install_docker_mode() {
-    log_info "Installing Flamebase in Docker Compose mode..."
+    log_info "Installing Flamebaze in Docker Compose mode..."
 
     if ! command -v docker >/dev/null 2>&1; then
         log_error "Docker is not installed. Please install Docker before proceeding."
         exit 1
     fi
 
-    TARGET_DIR="./flamebase"
+    TARGET_DIR="./flamebaze"
     mkdir -p "$TARGET_DIR"
 
     cat <<EOF > "${TARGET_DIR}/.env"
@@ -653,6 +1043,13 @@ FLAMEBASE_AUTH_PORT=9099
 FLAMEBASE_FLAMESTORE_PORT=8080
 FLAMEBASE_STORAGE_PORT=9199
 FLAMEBASE_FUNCTIONS_PORT=5001
+FLAMEBAZE_STORAGE_PROVIDER=${STORAGE_PROVIDER}
+FLAMEBAZE_STORAGE_MAX_BYTES=${STORAGE_MAX_BYTES}
+FLAMEBAZE_STORAGE_S3_ENDPOINT=${STORAGE_S3_ENDPOINT}
+FLAMEBAZE_STORAGE_S3_REGION=${STORAGE_S3_REGION:-auto}
+FLAMEBAZE_STORAGE_S3_BUCKET=${STORAGE_S3_BUCKET}
+FLAMEBAZE_STORAGE_S3_ACCESS_KEY=${STORAGE_S3_ACCESS_KEY}
+FLAMEBAZE_STORAGE_S3_SECRET_KEY=${STORAGE_S3_SECRET_KEY}
 EOF
 
     curl -fsSL "https://raw.githubusercontent.com/flamebaze/installer/main/docker-compose.yml" -o "${TARGET_DIR}/docker-compose.yml"
@@ -664,7 +1061,7 @@ EOF
 print_summary() {
     printf "\n"
     log_info "============================================================"
-    log_info " Flamebase Installation Complete!"
+    log_info " Flamebaze Installation Complete!"
     log_info " Console URL: http://localhost:4000"
     log_info "============================================================"
     printf "\n"
@@ -684,20 +1081,16 @@ print_summary() {
     CMD="flamebaze admin create admin"
     printf "  Command: %s\n\n" "$CMD"
 
-    if [ $ASSUME_YES -eq 0 ] && [ -t 0 ]; then
-        printf "Would you like to run this command now to create an admin? [y/N]: "
-        read -r answer </dev/tty || answer="n"
-        case "$answer" in
-            y|Y|yes|YES)
-                "${PREFIX}/flamebaze" admin create admin
-                ;;
-        esac
+    if [ $ASSUME_YES -eq 0 ] && tui_has_tty; then
+        if tui_confirm "Would you like to run this command now to create an admin?" 0; then
+            "${PREFIX}/flamebaze" admin create admin
+        fi
     fi
 }
 
-uninstall_flamebase() {
+uninstall_flamebaze() {
     if [ $PURGE -eq 1 ] && [ $ASSUME_YES -eq 0 ]; then
-        printf "This will permanently delete Flamebase config (%s), data (%s / Docker volumes), and system user. Continue? [y/N]: " "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR"
+        printf "This will permanently delete Flamebaze config (%s), data (%s / Docker volumes), and system user. Continue? [y/N]: " "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR"
         read -r confirm </dev/tty || confirm="n"
         case "$confirm" in
             y|Y|yes|YES) ;;
@@ -708,23 +1101,23 @@ uninstall_flamebase() {
         esac
     fi
 
-    if [ "$MODE" = "docker" ] || { [ -z "$MODE" ] && [ -f "./flamebase/docker-compose.yml" ]; }; then
-        log_info "Uninstalling Flamebase Docker deployment..."
+    if [ "$MODE" = "docker" ] || { [ -z "$MODE" ] && [ -f "./flamebaze/docker-compose.yml" ]; }; then
+        log_info "Uninstalling Flamebaze Docker deployment..."
         if [ $PURGE -eq 1 ]; then
-            docker compose -f ./flamebase/docker-compose.yml down -v || true
-            rm -rf ./flamebase
+            docker compose -f ./flamebaze/docker-compose.yml down -v || true
+            rm -rf ./flamebaze
             $SUDO rm -f "${PREFIX}/flamebaze" "${DEFAULT_CONFIG_DIR}/install.env"
-            log_info "Removed Docker containers, volumes, and ./flamebase directory."
+            log_info "Removed Docker containers, volumes, and ./flamebaze directory."
         else
-            docker compose -f ./flamebase/docker-compose.yml down || true
+            docker compose -f ./flamebaze/docker-compose.yml down || true
             $SUDO rm -f "${PREFIX}/flamebaze"
-            log_info "Stopped Docker containers (volumes and ./flamebase preserved). Use --purge to remove data."
+            log_info "Stopped Docker containers (volumes and ./flamebaze preserved). Use --purge to remove data."
         fi
         return
     fi
 
-    log_info "Uninstalling Flamebase binaries and services..."
-    ALL_BINS="flamebase-console flamebase-auth flamebase-flamestore flamebase-storage flamebase-functions"
+    log_info "Uninstalling Flamebaze binaries and services..."
+    ALL_BINS="flamebaze-console flamebaze-auth flamebaze-flamestore flamebaze-storage flamebaze-functions"
 
     if [ "$TARGET_OS" = "darwin" ]; then
         for bin in $ALL_BINS; do
@@ -743,18 +1136,18 @@ uninstall_flamebase() {
         $SUDO systemctl daemon-reload || true
     fi
 
-    for bin in $ALL_BINS flamebase-uninstall flamebaze; do
+    for bin in $ALL_BINS flamebaze-uninstall flamebaze; do
         $SUDO rm -f "${PREFIX}/${bin}"
     done
 
     if [ $PURGE -eq 1 ]; then
         $SUDO rm -rf "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR"
-        if id -u flamebase >/dev/null 2>&1; then
-            $SUDO userdel flamebase >/dev/null 2>&1 || true
+        if id -u flamebaze >/dev/null 2>&1; then
+            $SUDO userdel flamebaze >/dev/null 2>&1 || true
         fi
-        log_info "Flamebase uninstalled and all config, data, and system user removed."
+        log_info "Flamebaze uninstalled and all config, data, and system user removed."
     else
-        log_info "Flamebase binaries and services removed. Config ($DEFAULT_CONFIG_DIR) and data ($DEFAULT_DATA_DIR) preserved."
+        log_info "Flamebaze binaries and services removed. Config ($DEFAULT_CONFIG_DIR) and data ($DEFAULT_DATA_DIR) preserved."
         log_info "Re-run with --uninstall --purge to remove all config and data."
     fi
 }
@@ -764,7 +1157,7 @@ main() {
     parse_flags "$@"
     check_root
     if [ $UNINSTALL -eq 1 ]; then
-        uninstall_flamebase
+        uninstall_flamebaze
         exit 0
     fi
     prompt_interactive

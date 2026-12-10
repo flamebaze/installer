@@ -1,74 +1,106 @@
 services:
   console:
     image: ghcr.io/flamebaze/flamebase-console:latest
-    container_name: flamebase-console
+    container_name: flamebaze-console
     restart: unless-stopped
     ports:
-      - "${FLAMEBASE_CONSOLE_PORT:-4000}:4000"
+      - "${FLAMEBAZE_CONSOLE_PORT:-4000}:4000"
     environment:
-      - FLAMEBASE_HOST=0.0.0.0
-      - FLAMEBASE_CONSOLE_PORT=4000
-      - FLAMEBASE_DATA_DIR=/var/lib/flamebase
-      - FLAMEBASE_CONSOLE_SECURE_COOKIE=${FLAMEBASE_CONSOLE_SECURE_COOKIE:-false}
+      - FLAMEBAZE_HOST=0.0.0.0
+      - FLAMEBAZE_CONSOLE_PORT=4000
+      - FLAMEBAZE_DATA_DIR=/var/lib/flamebaze
+      - FLAMEBAZE_CONSOLE_SECURE_COOKIE=${FLAMEBAZE_CONSOLE_SECURE_COOKIE:-false}
     volumes:
-      - flamebase-data:/var/lib/flamebase
+      - flamebaze-data:/var/lib/flamebaze
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   auth:
     profiles: ["auth"]
     image: ghcr.io/flamebaze/flamebase-auth:latest
-    container_name: flamebase-auth
+    container_name: flamebaze-auth
     restart: unless-stopped
     ports:
-      - "${FLAMEBASE_AUTH_PORT:-9099}:9099"
+      - "${FLAMEBAZE_AUTH_PORT:-9099}:9099"
     environment:
-      - FLAMEBASE_HOST=0.0.0.0
-      - FLAMEBASE_AUTH_PORT=9099
-      - FLAMEBASE_DATA_DIR=/var/lib/flamebase
+      - FLAMEBAZE_HOST=0.0.0.0
+      - FLAMEBAZE_AUTH_PORT=9099
+      - FLAMEBAZE_DATA_DIR=/var/lib/flamebaze
     volumes:
-      - flamebase-data:/var/lib/flamebase
+      - flamebaze-data:/var/lib/flamebaze
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9099/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   flamestore:
     profiles: ["flamestore"]
     image: ghcr.io/flamebaze/flamebase-flamestore:latest
-    container_name: flamebase-flamestore
+    container_name: flamebaze-flamestore
     restart: unless-stopped
     ports:
-      - "${FLAMEBASE_FLAMESTORE_PORT:-8080}:8080"
+      - "${FLAMEBAZE_FLAMESTORE_PORT:-8080}:8080"
     environment:
-      - FLAMEBASE_HOST=0.0.0.0
-      - FLAMEBASE_FLAMESTORE_PORT=8080
-      - FLAMEBASE_DATA_DIR=/var/lib/flamebase
+      - FLAMEBAZE_HOST=0.0.0.0
+      - FLAMEBAZE_FLAMESTORE_PORT=8080
+      - FLAMEBAZE_DATA_DIR=/var/lib/flamebaze
     volumes:
-      - flamebase-data:/var/lib/flamebase
+      - flamebaze-data:/var/lib/flamebaze
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   storage:
     profiles: ["storage"]
     image: ghcr.io/flamebaze/flamebase-storage:latest
-    container_name: flamebase-storage
+    container_name: flamebaze-storage
     restart: unless-stopped
     ports:
-      - "${FLAMEBASE_STORAGE_PORT:-9199}:9199"
+      - "${FLAMEBAZE_STORAGE_PORT:-9199}:9199"
     environment:
       - FLAMEBASE_HOST=0.0.0.0
       - FLAMEBASE_STORAGE_PORT=9199
       - FLAMEBASE_DATA_DIR=/var/lib/flamebase
+      - FLAMEBAZE_STORAGE_PROVIDER=${FLAMEBAZE_STORAGE_PROVIDER:-local}
+      - FLAMEBAZE_STORAGE_MAX_BYTES=${FLAMEBAZE_STORAGE_MAX_BYTES:-10737418240}
+      - FLAMEBAZE_STORAGE_S3_ENDPOINT=${FLAMEBAZE_STORAGE_S3_ENDPOINT:-}
+      - FLAMEBAZE_STORAGE_S3_REGION=${FLAMEBAZE_STORAGE_S3_REGION:-auto}
+      - FLAMEBAZE_STORAGE_S3_BUCKET=${FLAMEBAZE_STORAGE_S3_BUCKET:-}
+      - FLAMEBAZE_STORAGE_S3_ACCESS_KEY=${FLAMEBAZE_STORAGE_S3_ACCESS_KEY:-}
+      - FLAMEBAZE_STORAGE_S3_SECRET_KEY=${FLAMEBAZE_STORAGE_S3_SECRET_KEY:-}
     volumes:
-      - flamebase-data:/var/lib/flamebase
+      - flamebaze-data:/var/lib/flamebaze
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9199/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   functions:
     profiles: ["functions"]
     image: ghcr.io/flamebaze/flamebase-functions:latest
-    container_name: flamebase-functions
+    container_name: flamebaze-functions
     restart: unless-stopped
     ports:
-      - "${FLAMEBASE_FUNCTIONS_PORT:-5001}:5001"
+      - "${FLAMEBAZE_FUNCTIONS_PORT:-5001}:5001"
     environment:
-      - FLAMEBASE_HOST=0.0.0.0
-      - FLAMEBASE_FUNCTIONS_PORT=5001
-      - FLAMEBASE_DATA_DIR=/var/lib/flamebase
+      - FLAMEBAZE_HOST=0.0.0.0
+      - FLAMEBAZE_FUNCTIONS_PORT=5001
+      - FLAMEBAZE_DATA_DIR=/var/lib/flamebaze
     volumes:
-      - flamebase-data:/var/lib/flamebase
+      - flamebaze-data:/var/lib/flamebaze
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5001/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
 volumes:
-  flamebase-data:
-    name: flamebase_data
+  flamebaze-data:
+    name: flamebaze_data

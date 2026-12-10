@@ -1,24 +1,47 @@
 [general]
-data_dir = "/var/lib/flamebase"
+data_dir = "/var/lib/flamebaze"
+environment = "production"
 log_level = "info"
 
 [auth]
 host = "0.0.0.0"
 port = 9099
+enabled = true
 
 [flamestore]
 host = "0.0.0.0"
 port = 8080
+enabled = true
 
 [storage]
 host = "0.0.0.0"
 port = 9199
+provider = "local"                 # Options: local, s3, r2
+max_storage_bytes = 10737418240    # 10 GiB cap for local storage (never 100% of disk)
+max_file_size_bytes = 104857600    # 100 MiB per-object limit
+min_free_disk_bytes = 1073741824   # Keep at least 1 GiB free on host disk
+
+# [storage.s3]
+# endpoint_url = "https://<account_id>.r2.cloudflarestorage.com" # Required for Cloudflare R2
+# region = "auto"                                                # Use "auto" for R2, or AWS region for S3
+# bucket = "flamebaze-storage"
+# access_key_id = ""
+# secret_access_key = ""
+enabled = true
 
 [functions]
 host = "0.0.0.0"
 port = 5001
+enabled = true
 
 [console]
 host = "0.0.0.0"
 port = 4000
-admin_mode = "password"
+admin_mode = "password" # Options: password, none, external_jwt
+secure_cookie = false   # Set true when deployed behind HTTPS
+session_ttl_secs = 86400
+
+# [console.external_jwt]
+# issuer = "https://auth.example.com/"
+# audience = "flamebaze-console"
+# jwks_url = "https://auth.example.com/.well-known/jwks.json"
