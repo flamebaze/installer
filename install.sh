@@ -35,6 +35,17 @@ log_error() {
 }
 
 check_root() {
+    if [ "$TARGET_OS" = "darwin" ]; then
+        if [ -w "$PREFIX" ] || [ -w "$(dirname "$PREFIX")" ]; then
+            SUDO=""
+        elif command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+        else
+            SUDO=""
+        fi
+        return
+    fi
+
     if [ "$(id -u)" -ne 0 ]; then
         if command -v sudo >/dev/null 2>&1; then
             log_warn "This installer requires root privileges. Using sudo..."
@@ -50,10 +61,24 @@ check_root() {
 
 detect_system() {
     OS="$(uname -s)"
-    if [ "$OS" != "Linux" ]; then
-        log_error "Flamebaze installer only supports Linux. Detected OS: $OS"
-        exit 1
-    fi
+    case "$OS" in
+        Linux)
+            TARGET_OS="linux"
+            ;;
+        Darwin)
+            TARGET_OS="darwin"
+            DEFAULT_CONFIG_DIR="${HOME}/Library/Application Support/flamebaze/etc"
+            DEFAULT_DATA_DIR="${HOME}/Library/Application Support/flamebaze/data"
+            LAUNCH_AGENTS_DIR="${HOME}/Library/LaunchAgents"
+            if [ -d /opt/homebrew/bin ] && [ "$PREFIX" = "/usr/local/bin" ]; then
+                PREFIX="/opt/homebrew/bin"
+            fi
+            ;;
+        *)
+            log_error "Flamebase installer supports Linux and macOS. Detected OS: $OS"
+            exit 1
+            ;;
+    esac
 
     ARCH="$(uname -m)"
     case "$ARCH" in
@@ -68,6 +93,12 @@ detect_system() {
             exit 1
             ;;
     esac
+
+    if [ "$TARGET_OS" = "darwin" ]; then
+        ARCHIVE_SUFFIX="${TARGET_ARCH}-apple-darwin"
+    else
+        ARCHIVE_SUFFIX="${TARGET_ARCH}-linux"
+    fi
 }
 
 parse_flags() {
@@ -512,8 +543,18 @@ prompt_interactive() {
 install_binary_mode() {
     log_info "Installing Flamebaze in standalone binary mode..."
 
-    $SUDO mkdir -p "$PREFIX" "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR"
+    if [ "$TARGET_OS" = "darwin" ]; then
+        mkdir -p "$PREFIX" "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR" "${DEFAULT_DATA_DIR}/logs" "$LAUNCH_AGENTS_DIR"
+    else
+        $SUDO mkdir -p "$PREFIX" "$DEFAULT_CONFIG_DIR" "$DEFAULT_DATA_DIR"
 
+        if ! id -u flamebase >/dev/null 2>&1; then
+            log_info "Creating dedicated system user: flamebase"
+            $SUDO useradd --system --no-create-home --user-group --shell /sbin/nologin flamebase || true
+        fi
+
+        $SUDO chown -R flamebase:flamebase "$DEFAULT_DATA_DIR"
+    fi
     if ! id -u flamebaze >/dev/null 2>&1; then
         log_info "Creating dedicated system user: flamebaze"
         $SUDO useradd --system --no-create-home --user-group --shell /sbin/nologin flamebaze || true
@@ -554,14 +595,20 @@ install_binary_mode() {
     curl -fsSL "${DOWNLOAD_URL}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS" || log_warn "Could not fetch SHA256SUMS"
 
     for bin in $BINS_TO_DOWNLOAD; do
-        ARCHIVE="${bin}-${TARGET_ARCH}-linux.tar.gz"
+        ARCHIVE="${bin}-${ARCHIVE_SUFFIX}.tar.gz"
         log_info "Downloading ${ARCHIVE}..."
         curl -fsSL "${DOWNLOAD_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
 
         if [ -f "${TMP_DIR}/SHA256SUMS" ]; then
-            (cd "$TMP_DIR" && grep "$ARCHIVE" SHA256SUMS | sha256sum -c - >/dev/null 2>&1) || {
-                log_warn "Checksum verification bypassed for ${ARCHIVE}"
-            }
+            if command -v sha256sum >/dev/null 2>&1; then
+                (cd "$TMP_DIR" && grep "$ARCHIVE" SHA256SUMS | sha256sum -c - >/dev/null 2>&1) || {
+                    log_warn "Checksum verification bypassed for ${ARCHIVE}"
+                }
+            elif command -v shasum >/dev/null 2>&1; then
+                (cd "$TMP_DIR" && grep "$ARCHIVE" SHA256SUMS | shasum -a 256 -c - >/dev/null 2>&1) || {
+                    log_warn "Checksum verification bypassed for ${ARCHIVE}"
+                }
+            fi
         fi
 
         tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}"
@@ -621,7 +668,40 @@ EOF
         fi
     fi
 
-    if command -v systemctl >/dev/null 2>&1 && [ -d /etc/systemd/system ]; then
+    if [ "$TARGET_OS" = "darwin" ]; then
+        log_info "Configuring launchd user agents..."
+        for bin in $BINS_TO_DOWNLOAD; do
+            svc="${bin#flamebase-}"
+            PLIST_FILE="${LAUNCH_AGENTS_DIR}/io.flamebaze.${svc}.plist"
+            cat > "$PLIST_FILE" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.flamebaze.${svc}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${PREFIX}/${bin}</string>
+        <string>--config</string>
+        <string>${DEFAULT_CONFIG_DIR}/config.toml</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>${DEFAULT_DATA_DIR}/logs/${bin}.log</string>
+    <key>StandardErrorPath</key>
+    <string>${DEFAULT_DATA_DIR}/logs/${bin}.log</string>
+</dict>
+</plist>
+EOF
+            launchctl unload -w "$PLIST_FILE" >/dev/null 2>&1 || true
+            launchctl load -w "$PLIST_FILE" || true
+            log_info "Started launchd agent io.flamebaze.${svc}"
+        done
+    elif command -v systemctl >/dev/null 2>&1 && [ -d /etc/systemd/system ]; then
         log_info "Configuring hardened systemd service units..."
         for bin in $BINS_TO_DOWNLOAD; do
             UNIT_FILE="/etc/systemd/system/${bin}.service"
@@ -664,9 +744,11 @@ install_cli() {
 
     $SUDO tee "${DEFAULT_CONFIG_DIR}/install.env" >/dev/null <<EOF
 INSTALL_MODE="${MODE}"
+INSTALL_OS="${TARGET_OS}"
 PREFIX="${PREFIX}"
 CONFIG_DIR="${DEFAULT_CONFIG_DIR}"
 DATA_DIR="${DEFAULT_DATA_DIR}"
+LAUNCH_AGENTS_DIR="${LAUNCH_AGENTS_DIR}"
 DOCKER_DIR="${DOCKER_ABS_DIR}"
 SERVICES="${SERVICES}"
 EOF
@@ -801,12 +883,52 @@ control_docker() {
     fi
 }
 
+control_launchd() {
+    action="$1"
+    target="${2:-all}"
+
+    if [ "$target" = "all" ]; then
+        for svc in $(installed_services); do
+            plist="${LAUNCH_AGENTS_DIR}/io.flamebaze.${svc}.plist"
+            if [ -f "$plist" ]; then
+                case "$action" in
+                    start) launchctl load -w "$plist" ;;
+                    stop) launchctl unload -w "$plist" ;;
+                    restart)
+                        launchctl unload -w "$plist" >/dev/null 2>&1 || true
+                        launchctl load -w "$plist"
+                        ;;
+                    status) launchctl list | grep "io.flamebaze.${svc}" || echo "io.flamebaze.${svc}: stopped" ;;
+                esac
+            fi
+        done
+    else
+        validate_service "$target"
+        plist="${LAUNCH_AGENTS_DIR}/io.flamebaze.${target}.plist"
+        if [ ! -f "$plist" ]; then
+            echo "Error: Service '${target}' is not installed (${plist} not found)." >&2
+            exit 1
+        fi
+        case "$action" in
+            start) launchctl load -w "$plist" ;;
+            stop) launchctl unload -w "$plist" ;;
+            restart)
+                launchctl unload -w "$plist" >/dev/null 2>&1 || true
+                launchctl load -w "$plist"
+                ;;
+            status) launchctl list | grep "io.flamebaze.${target}" || echo "io.flamebaze.${target}: stopped" ;;
+        esac
+    fi
+}
+
 cmd_service() {
     action="$1"
     target="${2:-all}"
 
     if [ "$INSTALL_MODE" = "docker" ]; then
         control_docker "$action" "$target"
+    elif [ "${INSTALL_OS:-linux}" = "darwin" ]; then
+        control_launchd "$action" "$target"
     else
         control_systemd "$action" "$target"
     fi
@@ -834,6 +956,8 @@ cmd_logs() {
 
     if [ "$INSTALL_MODE" = "docker" ]; then
         docker compose -f "${DOCKER_DIR}/docker-compose.yml" logs --tail 100 $follow "$svc"
+    elif [ "${INSTALL_OS:-linux}" = "darwin" ]; then
+        tail -n 100 $follow "${DATA_DIR}/logs/flamebase-${svc}.log"
     else
         $SUDO journalctl -u "flamebaze-${svc}.service" -n 100 $follow
     fi
@@ -846,6 +970,9 @@ cmd_admin() {
     fi
 
     if [ "$INSTALL_MODE" = "docker" ]; then
+        docker compose -f "${DOCKER_DIR}/docker-compose.yml" exec console flamebase-console admin "$@"
+    elif [ "${INSTALL_OS:-linux}" = "darwin" ]; then
+        "${PREFIX}/flamebase-console" --config "${CONFIG_DIR}/config.toml" admin "$@"
         docker compose -f "${DOCKER_DIR}/docker-compose.yml" exec console flamebaze-console admin "$@"
     else
         if [ "$(id -un)" = "flamebaze" ]; then
@@ -992,7 +1119,16 @@ uninstall_flamebaze() {
     log_info "Uninstalling Flamebaze binaries and services..."
     ALL_BINS="flamebaze-console flamebaze-auth flamebaze-flamestore flamebaze-storage flamebaze-functions"
 
-    if command -v systemctl >/dev/null 2>&1; then
+    if [ "$TARGET_OS" = "darwin" ]; then
+        for bin in $ALL_BINS; do
+            svc="${bin#flamebase-}"
+            plist="${LAUNCH_AGENTS_DIR}/io.flamebaze.${svc}.plist"
+            if [ -f "$plist" ]; then
+                launchctl unload -w "$plist" >/dev/null 2>&1 || true
+                rm -f "$plist"
+            fi
+        done
+    elif command -v systemctl >/dev/null 2>&1; then
         for bin in $ALL_BINS; do
             $SUDO systemctl disable --now "${bin}.service" >/dev/null 2>&1 || true
             $SUDO rm -f "/etc/systemd/system/${bin}.service"
