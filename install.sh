@@ -41,17 +41,15 @@ check_root() {
     if [ "$TARGET_OS" = "darwin" ]; then
         if [ -w "$PREFIX" ] || [ -w "$(dirname "$PREFIX")" ]; then
             SUDO=""
+            return
         elif command -v sudo >/dev/null 2>&1; then
             SUDO="sudo"
         else
             SUDO=""
+            return
         fi
-        return
-    fi
-
-    if [ "$(id -u)" -ne 0 ]; then
+    elif [ "$(id -u)" -ne 0 ]; then
         if command -v sudo >/dev/null 2>&1; then
-            log_warn "This installer requires root privileges. Using sudo..."
             SUDO="sudo"
         else
             log_error "Root privileges are required. Please run with sudo or as root."
@@ -59,6 +57,24 @@ check_root() {
         fi
     else
         SUDO=""
+        return
+    fi
+
+    if [ -n "$SUDO" ]; then
+        tui_banner
+        log_info "Administrator (sudo) privileges are required to install Flamebaze."
+        if [ -r /dev/tty ]; then
+            if ! sudo -v </dev/tty; then
+                log_error "Failed to acquire sudo privileges."
+                exit 1
+            fi
+        else
+            if ! sudo -v; then
+                log_error "Failed to acquire sudo privileges."
+                exit 1
+            fi
+        fi
+        printf "\n"
     fi
 }
 
@@ -192,6 +208,8 @@ tui_read_key() {
                     case "$_hex3" in
                         41) _key="UP" ;;
                         42) _key="DOWN" ;;
+                        43) _key="RIGHT" ;;
+                        44) _key="LEFT" ;;
                         *) _key="OTHER" ;;
                     esac
                     ;;
@@ -212,8 +230,12 @@ tui_read_key() {
 }
 
 tui_banner() {
-    printf "\n\033[1;36m  Flamebase Installer\033[0m\n"
-    printf "  \033[2mConfigure your Flamebase installation\033[0m\n\n"
+    if [ "${_BANNER_SHOWN:-0}" -eq 1 ]; then
+        return
+    fi
+    _BANNER_SHOWN=1
+    printf "\n\033[1;36m  Flamebaze Installer\033[0m\n"
+    printf "  \033[2mConfigure your Flamebaze installation\033[0m\n\n"
 }
 
 # tui_select <title> <default_idx> <label1|desc1> <label2|desc2> ...
@@ -311,18 +333,24 @@ tui_confirm() {
     fi
 
     _idx=$_start_idx
-    printf "\033[1;36m?\033[0m \033[1m%s\033[0m \033[2m(←/→ or y/n, Enter confirm)\033[0m " "$_q"
+    printf "\033[1;36m?\033[0m \033[1m%s\033[0m \033[2m(←/→ or y/n, Enter confirm)\033[0m\n" "$_q"
     printf "\033[?25l"
 
     while true; do
         if [ $_idx -eq 0 ]; then
-            printf "\r\033[2K\033[1;36m?\033[0m \033[1m%s\033[0m  \033[36m❯ Yes\033[0m / \033[2mNo\033[0m" "$_q"
+            printf "\r\033[2K  \033[36m❯ Yes\033[0m  /  \033[2mNo\033[0m"
         else
-            printf "\r\033[2K\033[1;36m?\033[0m \033[1m%s\033[0m  \033[2mYes\033[0m / \033[36m❯ No\033[0m" "$_q"
+            printf "\r\033[2K  \033[2mYes\033[0m  /  \033[36m❯ No\033[0m"
         fi
 
         tui_read_key || { _key="ENTER"; }
         case "$_key" in
+            LEFT)
+                _idx=0
+                ;;
+            RIGHT)
+                _idx=1
+                ;;
             UP|DOWN|SPACE)
                 _idx=$((1 - _idx))
                 ;;
@@ -341,11 +369,12 @@ tui_confirm() {
     done
 
     printf "\033[?25h"
+    printf "\033[1A\r\033[J"
     if [ $_idx -eq 0 ]; then
-        printf "\r\033[2K\033[32m✓\033[0m \033[1m%s:\033[0m \033[36mYes\033[0m\n" "$_q"
+        printf "\033[32m✓\033[0m \033[1m%s:\033[0m \033[36mYes\033[0m\n" "$_q"
         return 0
     else
-        printf "\r\033[2K\033[32m✓\033[0m \033[1m%s:\033[0m \033[2mNo\033[0m\n" "$_q"
+        printf "\033[32m✓\033[0m \033[1m%s:\033[0m \033[2mNo\033[0m\n" "$_q"
         return 1
     fi
 }
@@ -1195,7 +1224,14 @@ print_summary() {
     printf "  Command: %s\n\n" "$CMD"
 
     if [ $ASSUME_YES -eq 0 ] && tui_has_tty; then
-        if tui_confirm "Would you like to run this command now to create an admin?" 0; then
+        _default_create_admin=1
+        if [ "$MODE" = "binary" ] && [ -f "${DEFAULT_DATA_DIR}/flamebaze.db" ] && command -v sqlite3 >/dev/null 2>&1; then
+            _admin_count="$(sqlite3 "${DEFAULT_DATA_DIR}/flamebaze.db" "SELECT COUNT(*) FROM admins;" 2>/dev/null || echo 0)"
+            if [ "${_admin_count:-0}" -gt 0 ] 2>/dev/null; then
+                _default_create_admin=0
+            fi
+        fi
+        if tui_confirm "Would you like to run this command now to create an admin?" "$_default_create_admin"; then
             "${PREFIX}/flamebaze" admin create admin
         fi
     fi
