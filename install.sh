@@ -452,18 +452,35 @@ tui_multiselect_services() {
     else
         printf "\033[32m✓\033[0m \033[1mServices enabled:\033[0m \033[2mnone (console only)\033[0m\n"
     fi
+}
 
+get_free_disk_gb() {
+    _probe="$DEFAULT_DATA_DIR"
+    while [ ! -d "$_probe" ] && [ "$_probe" != "/" ]; do
+        _probe="$(dirname "$_probe")"
+    done
+    [ -d "$_probe" ] || _probe="/"
+    _avail_kb="$(df -Pk "$_probe" 2>/dev/null | awk 'NR==2 {print $4}')"
+    case "$_avail_kb" in
+        ''|*[!0-9]*) echo "" ;;
+        *) echo "$((_avail_kb / 1048576))" ;;
+    esac
+}
+
+prompt_storage_config() {
     case ",${SERVICES}," in
         *,storage,*)
             if [ -z "$STORAGE_PROVIDER" ]; then
-                if [ $ASSUME_YES -eq 1 ]; then
+                if [ $ASSUME_YES -eq 1 ] || ! tui_has_tty; then
                     STORAGE_PROVIDER="local"
                 else
-                    printf "Select storage provider [1=local, 2=s3, 3=r2] (default: 1): "
-                    read -r sp_choice </dev/tty || sp_choice="1"
-                    case "$sp_choice" in
-                        2|s3) STORAGE_PROVIDER="s3" ;;
-                        3|r2) STORAGE_PROVIDER="r2" ;;
+                    tui_select "Select storage provider" 0 \
+                        "Local Filesystem (Recommended)|Store objects on host disk with a safe GB cap" \
+                        "AWS S3|Store objects in an Amazon S3 bucket" \
+                        "Cloudflare R2|Store objects in Cloudflare R2 (S3-compatible)"
+                    case "$TUI_SELECTED_INDEX" in
+                        1) STORAGE_PROVIDER="s3" ;;
+                        2) STORAGE_PROVIDER="r2" ;;
                         *) STORAGE_PROVIDER="local" ;;
                     esac
                 fi
@@ -471,18 +488,41 @@ tui_multiselect_services() {
 
             if [ "$STORAGE_PROVIDER" = "local" ]; then
                 if [ -z "$STORAGE_MAX_GB" ]; then
-                    if [ $ASSUME_YES -eq 1 ]; then
+                    if [ $ASSUME_YES -eq 1 ] || ! tui_has_tty; then
                         STORAGE_MAX_GB="10"
                     else
-                        printf "Max local storage limit in GB (prevents filling 100%% of disk) [default: 10]: "
-                        read -r max_gb </dev/tty || max_gb=""
-                        STORAGE_MAX_GB="${max_gb:-10}"
+                        _free_gb="$(get_free_disk_gb)"
+                        if [ -n "$_free_gb" ]; then
+                            _limit_title="Select max local storage limit (${_free_gb} GB free on disk)"
+                        else
+                            _limit_title="Select max local storage limit (prevents filling 100% of disk)"
+                        fi
+                        tui_select "$_limit_title" 1 \
+                            "5 GB|Lightweight / small VPS" \
+                            "10 GB (Recommended)|Balanced default cap" \
+                            "25 GB|Medium workloads" \
+                            "50 GB|Large workloads" \
+                            "Custom|Enter custom limit in GB"
+                        case "$TUI_SELECTED_INDEX" in
+                            0) STORAGE_MAX_GB="5" ;;
+                            1) STORAGE_MAX_GB="10" ;;
+                            2) STORAGE_MAX_GB="25" ;;
+                            3) STORAGE_MAX_GB="50" ;;
+                            *)
+                                printf "\033[36m?\033[0m \033[1mMax local storage limit in GB\033[0m%s [default: 10]: " "${_free_gb:+ (${_free_gb} GB free)}"
+                                read -r max_gb </dev/tty || max_gb=""
+                                case "$max_gb" in
+                                    ''|*[!0-9]*) STORAGE_MAX_GB="10" ;;
+                                    *) STORAGE_MAX_GB="$max_gb" ;;
+                                esac
+                                ;;
+                        esac
                     fi
                 fi
             elif [ "$STORAGE_PROVIDER" = "s3" ] || [ "$STORAGE_PROVIDER" = "r2" ]; then
-                if [ $ASSUME_YES -eq 0 ]; then
+                if [ $ASSUME_YES -eq 0 ] && tui_has_tty; then
                     if [ "$STORAGE_PROVIDER" = "r2" ]; then
-                        printf "Cloudflare R2 Account ID or Endpoint URL: "
+                        printf "\033[36m?\033[0m \033[1mCloudflare R2 Account ID or Endpoint URL:\033[0m "
                         read -r r2_input </dev/tty || r2_input=""
                         case "$r2_input" in
                             http://*|https://*) STORAGE_S3_ENDPOINT="$r2_input" ;;
@@ -491,17 +531,17 @@ tui_multiselect_services() {
                         esac
                         STORAGE_S3_REGION="auto"
                     else
-                        printf "S3 Endpoint URL (leave blank for AWS default): "
+                        printf "\033[36m?\033[0m \033[1mS3 Endpoint URL\033[0m (leave blank for AWS default): "
                         read -r STORAGE_S3_ENDPOINT </dev/tty || STORAGE_S3_ENDPOINT=""
-                        printf "AWS Region [default: us-east-1]: "
+                        printf "\033[36m?\033[0m \033[1mAWS Region\033[0m [default: us-east-1]: "
                         read -r s3_reg </dev/tty || s3_reg=""
                         STORAGE_S3_REGION="${s3_reg:-us-east-1}"
                     fi
-                    printf "Backing bucket name: "
+                    printf "\033[36m?\033[0m \033[1mBacking bucket name:\033[0m "
                     read -r STORAGE_S3_BUCKET </dev/tty || STORAGE_S3_BUCKET=""
-                    printf "Access Key ID: "
+                    printf "\033[36m?\033[0m \033[1mAccess Key ID:\033[0m "
                     read -r STORAGE_S3_ACCESS_KEY </dev/tty || STORAGE_S3_ACCESS_KEY=""
-                    printf "Secret Access Key: "
+                    printf "\033[36m?\033[0m \033[1mSecret Access Key:\033[0m "
                     read -r STORAGE_S3_SECRET_KEY </dev/tty || STORAGE_S3_SECRET_KEY=""
                 fi
             fi
@@ -517,6 +557,7 @@ prompt_interactive() {
     if [ $ASSUME_YES -eq 1 ] || ! tui_has_tty; then
         [ -z "$MODE" ] && MODE="binary"
         [ -z "$SERVICES" ] && SERVICES="$DEFAULT_SERVICES"
+        prompt_storage_config
         return
     fi
 
@@ -537,6 +578,7 @@ prompt_interactive() {
     if [ -z "$SERVICES" ]; then
         tui_multiselect_services
     fi
+    prompt_storage_config
     printf "\n"
 }
 
