@@ -454,6 +454,19 @@ tui_multiselect_services() {
     fi
 }
 
+get_free_disk_gb() {
+    _probe="$DEFAULT_DATA_DIR"
+    while [ ! -d "$_probe" ] && [ "$_probe" != "/" ]; do
+        _probe="$(dirname "$_probe")"
+    done
+    [ -d "$_probe" ] || _probe="/"
+    _avail_kb="$(df -Pk "$_probe" 2>/dev/null | awk 'NR==2 {print $4}')"
+    case "$_avail_kb" in
+        ''|*[!0-9]*) echo "" ;;
+        *) echo "$((_avail_kb / 1048576))" ;;
+    esac
+}
+
 prompt_storage_config() {
     case ",${SERVICES}," in
         *,storage,*)
@@ -478,7 +491,13 @@ prompt_storage_config() {
                     if [ $ASSUME_YES -eq 1 ] || ! tui_has_tty; then
                         STORAGE_MAX_GB="10"
                     else
-                        tui_select "Select max local storage limit (prevents filling 100%% of disk)" 1 \
+                        _free_gb="$(get_free_disk_gb)"
+                        if [ -n "$_free_gb" ]; then
+                            _limit_title="Select max local storage limit (${_free_gb} GB free on disk)"
+                        else
+                            _limit_title="Select max local storage limit (prevents filling 100% of disk)"
+                        fi
+                        tui_select "$_limit_title" 1 \
                             "5 GB|Lightweight / small VPS" \
                             "10 GB (Recommended)|Balanced default cap" \
                             "25 GB|Medium workloads" \
@@ -490,9 +509,12 @@ prompt_storage_config() {
                             2) STORAGE_MAX_GB="25" ;;
                             3) STORAGE_MAX_GB="50" ;;
                             *)
-                                printf "\033[36m?\033[0m \033[1mMax local storage limit in GB\033[0m [default: 10]: "
+                                printf "\033[36m?\033[0m \033[1mMax local storage limit in GB\033[0m%s [default: 10]: " "${_free_gb:+ (${_free_gb} GB free)}"
                                 read -r max_gb </dev/tty || max_gb=""
-                                STORAGE_MAX_GB="${max_gb:-10}"
+                                case "$max_gb" in
+                                    ''|*[!0-9]*) STORAGE_MAX_GB="10" ;;
+                                    *) STORAGE_MAX_GB="$max_gb" ;;
+                                esac
                                 ;;
                         esac
                     fi
