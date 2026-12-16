@@ -488,35 +488,95 @@ prompt_storage_config() {
 
             if [ "$STORAGE_PROVIDER" = "local" ]; then
                 if [ -z "$STORAGE_MAX_GB" ]; then
+                    _free_gb="$(get_free_disk_gb)"
+                    _safe_max=10
+                    if [ -n "$_free_gb" ]; then
+                        _safe_max="$((_free_gb - 1))"
+                        [ "$_safe_max" -lt 1 ] && _safe_max=1
+                        [ "$_safe_max" -gt 10 ] && _safe_max=10
+                    fi
+
                     if [ $ASSUME_YES -eq 1 ] || ! tui_has_tty; then
-                        STORAGE_MAX_GB="10"
+                        STORAGE_MAX_GB="$_safe_max"
                     else
-                        _free_gb="$(get_free_disk_gb)"
                         if [ -n "$_free_gb" ]; then
                             _limit_title="Select max local storage limit (${_free_gb} GB free on disk)"
                         else
                             _limit_title="Select max local storage limit (prevents filling 100% of disk)"
                         fi
-                        tui_select "$_limit_title" 1 \
-                            "5 GB|Lightweight / small VPS" \
-                            "10 GB (Recommended)|Balanced default cap" \
-                            "25 GB|Medium workloads" \
-                            "50 GB|Large workloads" \
-                            "Custom|Enter custom limit in GB"
-                        case "$TUI_SELECTED_INDEX" in
-                            0) STORAGE_MAX_GB="5" ;;
-                            1) STORAGE_MAX_GB="10" ;;
-                            2) STORAGE_MAX_GB="25" ;;
-                            3) STORAGE_MAX_GB="50" ;;
-                            *)
-                                printf "\033[36m?\033[0m \033[1mMax local storage limit in GB\033[0m%s [default: 10]: " "${_free_gb:+ (${_free_gb} GB free)}"
-                                read -r max_gb </dev/tty || max_gb=""
-                                case "$max_gb" in
-                                    ''|*[!0-9]*) STORAGE_MAX_GB="10" ;;
-                                    *) STORAGE_MAX_GB="$max_gb" ;;
-                                esac
-                                ;;
-                        esac
+
+                        # Only offer presets strictly below available free space (leaving >= 1 GB free)
+                        _max_preset="${_free_gb:-999999}"
+                        _opt_vals=""
+                        set --
+                        if [ "$_max_preset" -le 5 ]; then
+                            set -- "$@" "1 GB|Minimal cap"
+                            _opt_vals="${_opt_vals} 1"
+                            if [ "$_safe_max" -gt 1 ]; then
+                                set -- "$@" "${_safe_max} GB (Recommended)|Leaves 1 GB free on disk"
+                                _opt_vals="${_opt_vals} ${_safe_max}"
+                            fi
+                        else
+                            for _p in 5 10 25 50; do
+                                if [ "$_p" -lt "$_max_preset" ]; then
+                                    if [ "$_p" -eq "$_safe_max" ]; then
+                                        set -- "$@" "${_p} GB (Recommended)|Balanced default cap"
+                                    elif [ "$_p" -eq 5 ]; then
+                                        set -- "$@" "5 GB|Lightweight / small VPS"
+                                    elif [ "$_p" -eq 10 ]; then
+                                        set -- "$@" "10 GB|Standard workloads"
+                                    elif [ "$_p" -eq 25 ]; then
+                                        set -- "$@" "25 GB|Medium workloads"
+                                    else
+                                        set -- "$@" "50 GB|Large workloads"
+                                    fi
+                                    _opt_vals="${_opt_vals} ${_p}"
+                                fi
+                            done
+                        fi
+                        set -- "$@" "Custom|Enter custom limit in GB"
+                        _opt_vals="${_opt_vals} custom"
+
+                        # Pick default index matching $_safe_max (or 0)
+                        _def_idx=0
+                        _i=0
+                        for _v in $_opt_vals; do
+                            if [ "$_v" = "$_safe_max" ]; then
+                                _def_idx="$_i"
+                                break
+                            fi
+                            _i=$((_i + 1))
+                        done
+
+                        tui_select "$_limit_title" "$_def_idx" "$@"
+
+                        _chosen="custom"
+                        _i=0
+                        for _v in $_opt_vals; do
+                            if [ "$_i" -eq "$TUI_SELECTED_INDEX" ]; then
+                                _chosen="$_v"
+                                break
+                            fi
+                            _i=$((_i + 1))
+                        done
+
+                        if [ "$_chosen" = "custom" ]; then
+                            printf "\033[36m?\033[0m \033[1mMax local storage limit in GB\033[0m%s [default: %s]: " "${_free_gb:+ (${_free_gb} GB free)}" "$_safe_max"
+                            read -r max_gb </dev/tty || max_gb=""
+                            case "$max_gb" in
+                                ''|*[!0-9]*) STORAGE_MAX_GB="$_safe_max" ;;
+                                *)
+                                    if [ -n "$_free_gb" ] && [ "$max_gb" -ge "$_free_gb" ] && [ "$_free_gb" -gt 1 ]; then
+                                        log_warn "Requested ${max_gb} GB exceeds safe free space; clamping to ${_safe_max} GB."
+                                        STORAGE_MAX_GB="$_safe_max"
+                                    else
+                                        STORAGE_MAX_GB="$max_gb"
+                                    fi
+                                    ;;
+                            esac
+                        else
+                            STORAGE_MAX_GB="$_chosen"
+                        fi
                     fi
                 fi
             elif [ "$STORAGE_PROVIDER" = "s3" ] || [ "$STORAGE_PROVIDER" = "r2" ]; then
