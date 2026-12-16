@@ -1179,7 +1179,7 @@ print_summary() {
     log_info "============================================================"
     printf "\n"
     log_info "Services & Ports:"
-    printf "  • console     http://localhost:4000             (:4000)\n"
+    printf "  • console     http://localhost:4000            (:4000)\n"
     printf "  • auth        http://localhost:9099            (:9099)\n"
     printf "  • flamestore  http://localhost:8080            (:8080)\n"
     printf "  • storage     http://localhost:9199            (:9199)\n"
