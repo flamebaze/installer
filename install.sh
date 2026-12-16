@@ -596,8 +596,16 @@ install_binary_mode() {
 
     for bin in $BINS_TO_DOWNLOAD; do
         ARCHIVE="${bin}-${ARCHIVE_SUFFIX}.tar.gz"
+        EXTRACTED_BIN="${bin}"
         log_info "Downloading ${ARCHIVE}..."
-        curl -fsSL "${DOWNLOAD_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+        if ! curl -fsSL "${DOWNLOAD_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}" 2>/dev/null; then
+            LEGACY_BIN="flamebase-${bin#flamebaze-}"
+            LEGACY_ARCHIVE="${LEGACY_BIN}-${ARCHIVE_SUFFIX}.tar.gz"
+            log_warn "${ARCHIVE} not found, trying legacy asset ${LEGACY_ARCHIVE}..."
+            curl -fsSL "${DOWNLOAD_URL}/${LEGACY_ARCHIVE}" -o "${TMP_DIR}/${LEGACY_ARCHIVE}"
+            ARCHIVE="${LEGACY_ARCHIVE}"
+            EXTRACTED_BIN="${LEGACY_BIN}"
+        fi
 
         if [ -f "${TMP_DIR}/SHA256SUMS" ]; then
             if command -v sha256sum >/dev/null 2>&1; then
@@ -612,7 +620,7 @@ install_binary_mode() {
         fi
 
         tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}"
-        $SUDO install -m 755 "${TMP_DIR}/${bin}" "${PREFIX}/${bin}"
+        $SUDO install -m 755 "${TMP_DIR}/${EXTRACTED_BIN}" "${PREFIX}/${bin}"
         log_info "Installed ${PREFIX}/${bin}"
     done
 
