@@ -870,7 +870,8 @@ PrivateTmp=true
 WantedBy=multi-user.target
 EOF
             $SUDO systemctl daemon-reload
-            $SUDO systemctl enable --now "${bin}.service" || true
+            $SUDO systemctl enable "${bin}.service" >/dev/null 2>&1 || true
+            $SUDO systemctl restart "${bin}.service" || true
             log_info "Started service ${bin}.service"
         done
     fi
